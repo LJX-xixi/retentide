@@ -8,6 +8,7 @@ import { fakeClient } from './fake_supabase.mjs';
 
 const src = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 const TEST_USER = '00000000-0000-4000-8000-000000000001';
+const progressSrc = readFileSync(new URL('../progress.js', import.meta.url), 'utf8');
 const chatSrc = readFileSync(new URL('../chat.js', import.meta.url), 'utf8');
 const practiceSrc = readFileSync(new URL('../practice.js', import.meta.url), 'utf8');
 const sourceSection = (source, from, to) => {
@@ -140,6 +141,7 @@ for (const readyState of ['loading', 'interactive', 'complete']) {
     S: { data: deck, db: null, L: { cards: { quokka: { s: 3, u: 10 } }, sessions: {}, chats: {} } } };
   vm.createContext(c);
   vm.runInContext([
+    progressSrc,
     sourceSection(practiceSrc, 'const DRILL_LIMITS', 'const hasDrills'),
     src.match(/^const MAX_WORD_LIST = .*$/m)[0],
     src.match(/^const slugId = .*$/m)[0],
@@ -178,30 +180,31 @@ for (const readyState of ['loading', 'interactive', 'complete']) {
 {
   const local = { cards: {}, custom: {}, sessions: {}, prefs: { u: 0 }, notes: {}, lookups: {}, asked: {},
     chats: { old: { cid: 'old', updated: 5, parts: 0 } }, dirtyC: {}, partsQ: {}, diag: null, drill: {} };
-  const c = { S: { L: local }, DEFAULT_PREFS: {}, markDirty() {}, cstamp: () => 0, mergeLookups: () => false, mergeDrill: () => false };
+  const c = { DAY: 864e5, S: { L: local }, DEFAULT_PREFS: {}, markDirty() {}, cstamp: () => 0, mergeLookups: () => false, mergeDrill: () => false };
   vm.createContext(c);
   vm.runInContext([
+    progressSrc,
     src.match(/^const BACKUP_MAX_CHAT_PARTS = .*$/m)[0],
     section('function validateBackupChatParts(', '// Item-by-item merge'),
-    section('function mergeIntoLocal(', 'async function resetAll('),
+    section('function mergeIntoLocal(', 'function resetInOtherTab('),
   ].join('\n'), c);
 
-  const valid = { cards: {}, chats: { c1: { cid: 'c1', updated: 2, parts: 2 }, old: { cid: 'old', updated: 2, parts: 1 } }, parts: {
-    'c1/0': { cid: 'c1', n: 0, msgs: [{ t: 'first' }] },
-    'c1/1': { cid: 'c1', n: 1, msgs: [{ t: 'second' }] },
-    'old/0': { cid: 'old', n: 0, msgs: [{ t: 'stale' }] },
+  const valid = { cards: {}, chats: { c1: { cid: 'c1', created: 1, updated: 2, parts: 2 }, old: { cid: 'old', created: 1, updated: 2, parts: 1 } }, parts: {
+    'c1/0': { cid: 'c1', n: 0, from: 1, to: 1, msgs: [{ r: 'u', at: 1, t: 'first' }] },
+    'c1/1': { cid: 'c1', n: 1, from: 1, to: 1, msgs: [{ r: 'u', at: 1, t: 'second' }] },
+    'old/0': { cid: 'old', n: 0, from: 1, to: 1, msgs: [{ r: 'u', at: 1, t: 'stale' }] },
   } };
-  const merged = c.mergeIntoLocal(valid);
+  const merged = c.mergeIntoLocal(c.readBackupProgress(valid));
   assert.equal(merged.nc, 1);
   assert.deepEqual(Object.keys(local.partsQ).sort(), ['c1/0', 'c1/1'], 'valid archived chat parts remain importable');
   assert.equal(local.chats.old.updated, 5, 'older chat metadata and archive parts stay local');
 
   for (const parts of [-1, 1.5, Infinity, 1e100, 1001, '2']) {
     const before = JSON.stringify(local);
-    assert.throws(() => c.mergeIntoLocal({ cards: {}, chats: { bad: { updated: 3, parts } }, parts: {} }), /invalid_chat_parts/);
+    assert.throws(() => c.readBackupProgress({ cards: {}, chats: { bad: { updated: 3, parts } }, parts: {} }), /invalid_chat_parts/);
     assert.equal(JSON.stringify(local), before, 'invalid part counts fail before mutating local progress');
   }
-  assert.throws(() => c.mergeIntoLocal({ cards: {}, chats: { bad: { updated: 3, parts: 1 } }, parts: {
+  assert.throws(() => c.readBackupProgress({ cards: {}, chats: { bad: { updated: 3, parts: 1 } }, parts: {
     'bad/1': { cid: 'bad', n: 1, msgs: [] },
   } }), /invalid_chat_part/, 'part indexes must stay within the declared archive');
 }
@@ -236,4 +239,76 @@ for (const readyState of ['loading', 'interactive', 'complete']) {
   await db.doc('me/logs/s/s1').set({ items });
   assert.equal(base.tables.reviews.size, 2, 'retry never duplicates events');
 }
+// Backups and cloud records must agree with formats actually written by the app.
+{
+  const c = vm.createContext({ DAY: 864e5, DEFAULT_PREFS: { dailyNew: 50 }, BACKUP_MAX_CHAT_PARTS: 1000 });
+  vm.runInContext([progressSrc, section('function restoredPrefs(', 'function freshLocal('),
+    section('function validateBackupChatParts(', '// Item-by-item merge')].join('\n'), c);
+  const card = { st: 2, s: 4, d: 3, reps: 1, last: 1, due: 2, u: 1 };
+  const note = { items: [{ t: 'Study <tags> as text', sk: 'n.|' + 'x'.repeat(240), src: 'me', at: 2 }], u: 2 };
+  const backup = { cards: { constructor: card, newWord: { st: 0, intro: 1, u: 1 } },
+    drill: { q1: { p: [0, null], t: 1, ms: 100, ok: 0 } }, notes: { newWord: note } };
+  const restored = c.readBackupProgress(backup);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.cards)), backup.cards);
+  assert.deepEqual(JSON.parse(JSON.stringify(restored.notes.newWord)), note);
+  assert.deepEqual(Array.from(restored.drill.q1.p), [0, null]);
+  assert.equal(restored.drill.q1.n, 1);
+  assert.throws(() => c.readBackupProgress({ ...backup, cards: { wrong: { st: 2 } } }), /invalid_progress/);
+  assert.throws(() => c.readBackupProgress({ ...backup, prefs: { boost: 'invalid list' } }), /invalid_progress/);
+  const cached = c.checkedLocalState({ ...backup, cards: { ...backup.cards, broken: { st: 2, s: 'bad' } },
+    dirty: { constructor: 1, broken: 1 } });
+  assert.equal(cached.cards.constructor.s, 4);
+  assert.equal(cached.dirty.broken, undefined);
+  assert.equal(cached.dirty.constructor, 1);
+  const bad = [];
+  const bucket = c.checkedCloudProgress('me/cards/b/b01', { c: { good: card, bad: { st: 1 } } },
+    (path, id) => bad.push([path, id]));
+  assert.deepEqual(Object.keys(bucket.c), ['good']);
+  assert.deepEqual(bad, [['me/cards/b/b01', 'bad']]);
+  assert.throws(() => c.checkedCloudProgress('me/logs/s/one', { sid: 'two' }), /invalid_progress/);
+}
+
+// Older schemas still sync; destructive requests must identify the account and receive a reset marker.
+{
+  const calls = [];
+  const client = {
+    async rpc(name, args) {
+      calls.push([name, args]);
+      return name === 'progress_generation' ? { error: { code: 'PGRST202' } } : { data: 'fresh-marker' };
+    },
+  };
+  const db = createStore(client, TEST_USER);
+  assert.equal(await db.getGeneration(), undefined);
+  assert.equal(await db.erase(), 'fresh-marker');
+  assert.deepEqual(calls, [['progress_generation', { expected_user_id: TEST_USER }], ['erase_progress', { expected_user_id: TEST_USER }]]);
+  client.rpc = async () => ({ error: { message: 'account_changed' } });
+  await assert.rejects(() => db.erase(), /account_changed/);
+}
+
+// A signed-in account can be erased only after the server has acknowledged that account's reset.
+{
+  const state = { notes: { cat: { items: [] } } };
+  const values = new Map([['progress', JSON.stringify(state)], ['deck', 'imported material']]);
+  let reloaded = false;
+  const c = vm.createContext({
+    LS_KEY: 'progress', S: { L: state, db: null }, pushTimer: null, saveTimer: null, clearTimeout,
+    window: { vocabRuntime: { account: { id: TEST_USER }, frozen: false } },
+    location: { reload() { reloaded = true; } }, freshLocal: () => ({ notes: {} }),
+    localStorage: { getItem: k => values.get(k), setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k) },
+    saveLocal() {}, schedulePush() {}, toast() {}, L: (_zh, en) => en,
+  });
+  vm.runInContext(section('function resetInOtherTab(', '// ---------- deck'), c);
+  await c.resetAll();
+  assert.equal(c.S.L, state, 'unavailable cloud connection preserves local progress');
+  c.S.db = { erase: async () => { throw new Error('account_changed'); } };
+  await c.resetAll();
+  assert.equal(c.S.L, state);
+  assert.equal(reloaded, false);
+  c.S.db.erase = async () => 'new-generation';
+  await c.resetAll();
+  assert.deepEqual(JSON.parse(values.get('progress')), { notes: {}, generation: 'new-generation' });
+  assert.equal(values.get('deck'), 'imported material');
+  assert.ok(reloaded && c.window.vocabRuntime.frozen);
+}
+
 console.log('release regression checks passed');

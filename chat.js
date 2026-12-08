@@ -593,7 +593,7 @@ async function openChatForWord(id, sk = '') {
   let list = chatsForWord(id);
   if (S.db) {
     try {
-      const snap = await S.db.collection('me/chat/c').where('wids', 'array-contains', id).get();
+      const snap = await S.db.collection('me/chat/c').where('wids', 'array-contains', id).get(() => {});
       for (const d of snap.docs) if (!S.L.chats[d.id] || (d.data().updated || 0) > (S.L.chats[d.id].updated || 0)) S.L.chats[d.id] = d.data();
       list = chatsForWord(id);
     } catch (e) { /* local list is fine */ }
@@ -633,7 +633,7 @@ async function renderAsk() {
   paint();
   if (S.db) {
     try {
-      const snap = await S.db.collection('me/chat/c').orderBy('updated', 'desc').get();
+      const snap = await S.db.collection('me/chat/c').orderBy('updated', 'desc').get(() => {});
       for (const d of snap.docs) {
         const r = d.data();
         if (!S.L.chats[d.id] || (r.updated || 0) > (S.L.chats[d.id].updated || 0)) S.L.chats[d.id] = r;

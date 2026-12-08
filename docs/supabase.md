@@ -6,10 +6,11 @@ between devices and to let an AI assistant read your study records.
 ## 1. Create the project and tables
 
 1. Create a project at <https://supabase.com>.
-2. SQL Editor → paste `supabase/migrations/0001_init.sql` → Run. It creates:
+2. In the SQL Editor, run the files in `supabase/migrations/` in filename order. For an existing install, apply `0002_erase_progress.sql` to enable **Erase all progress**. The migrations create:
    - `documents` — the app's sync data (one row per document, revision-checked writes)
    - `reviews` — one row per answer, append-only, keyed by a per-answer `event_id`
    - views `cards_v`, `daily_v`, `retention_v`, `hard_words_v` (`security_invoker`, so they obey RLS)
+   - `erase_progress(expected_user_id)` — deletes this account’s documents and reviews atomically. A reset marker prevents older tabs or devices from uploading pre-reset records. The marker contains no study content.
    Row-level security limits every table to the signed-in user.
 3. Authentication → URL Configuration → add your app's address (e.g. `http://localhost:8080` and your
    GitHub Pages URL) to **Redirect URLs**, so the sign-in link can return to it.

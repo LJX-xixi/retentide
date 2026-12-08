@@ -1,7 +1,7 @@
 Retentide — provenance of everything in this repository and what it loads at runtime.
 
 Code (MIT, see LICENSE)
-  app.js, chat.js, practice.js, index.html, i18n/, runtime/, scripts/, supabase/
+  app.js, progress.js, chat.js, practice.js, index.html, i18n/, runtime/, scripts/, supabase/
     Written for this project. No third-party source code is copied into the repository.
 
 Algorithms and parameters

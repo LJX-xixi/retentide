@@ -19,6 +19,7 @@ const readJson = (k, d) => { try { return JSON.parse(ls.get(k) || '') ?? d; } ca
 
 const config = { ai: {}, mw: {}, sb: {}, ...readJson(CFG_KEY, {}) };
 const account = readJson(ACCOUNT_KEY, null);       // { id, email } of the signed-in Supabase user
+const cloudGeneration = account ? readJson(PROGRESS + 'sb:' + account.id, {})?.generation ?? null : null;
 const hasSb = !!(config.sb?.url && config.sb?.anon);
 const hasAi = !!(config.ai?.base && config.ai?.model && config.ai?.key);
 const lang = window.LANG || ls.get('ovd-lang') || (/^zh/i.test(navigator.language || '') ? 'zh' : 'en');
@@ -34,7 +35,7 @@ function switchAccount(user) {
     // progress made before signing in moves into this account: the account's page merges it on load
     // (newest wins) and uploads it, and the anonymous copy is removed so a later account never inherits it
     const anon = ls.get(PROGRESS + 'local');
-    if (anon) { ls.set('ovd-pending-merge', anon); ls.del(PROGRESS + 'local'); }
+    if (anon) { ls.set('ovd-pending-merge:' + user.id, anon); ls.del(PROGRESS + 'local'); }
     ls.set(ACCOUNT_KEY, JSON.stringify({ id: user.id, email: user.email || '' }));
   } else ls.del(ACCOUNT_KEY);
   history.replaceState(null, '', location.pathname + location.search);
@@ -44,7 +45,7 @@ function switchAccount(user) {
 function client() {
   if (!hasSb) return Promise.resolve(null);
   return (clientP ||= import('./supabase.js').then(async (m) => {
-    const c = await m.loadSupabase(config.sb);
+    const c = await m.loadSupabase(config.sb, cloudGeneration);
     // Supabase shares this session across tabs. Freeze as soon as another tab changes the account;
     // the store also binds every request to account.id in case a request races this notification.
     c.auth.onAuthStateChange((_event, session) => switchAccount(session?.user || null));
@@ -70,7 +71,7 @@ const downloads = {
 
 let sample = null, mw = null, store = null;
 window.vocabRuntime = {
-  config, lang, status, account: hasSb ? account : null,
+  config, lang, status, cloudGeneration, account: hasSb ? account : null,
   scope: hasSb && account ? 'sb:' + account.id : 'local',
   setLang(v) { ls.set('ovd-lang', v === 'en' ? 'en' : 'zh'); },
   saveConfig(next) {
