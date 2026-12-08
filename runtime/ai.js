@@ -25,12 +25,30 @@ export async function* sseEvents(body) {
 
 const fileData = (file) => new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result); r.onerror = reject; r.readAsDataURL(file); });
 
+const HTTP_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+export function normalizeAiBase(base) {
+  let url;
+  try { url = new URL(base); } catch { /* handled below */ }
+  const localHttp = url?.protocol === 'http:' && HTTP_LOOPBACK_HOSTS.has(url.hostname);
+  if (!url || (url.protocol !== 'https:' && !localHttp)) {
+    throw Object.assign(new Error('AI endpoint must use HTTPS, except HTTP is allowed for localhost, 127.0.0.1, or [::1].'), { code: 'invalid_ai_endpoint' });
+  }
+  return url.href;
+}
+
+function chatCompletionsUrl(base) {
+  const url = new URL(normalizeAiBase(base));
+  url.pathname = url.pathname.replace(/\/+$/, '') + '/chat/completions';
+  return url.href;
+}
+
 export function createSample({ base, model, key }) {
-  const url = base.replace(/\/+$/, '') + '/chat/completions';
   async function request(body, signal) {
+    const url = chatCompletionsUrl(base);
     let res;
     try {
-      res = await fetch(url, { method: 'POST', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(body) });
+      res = await fetch(url, { method: 'POST', redirect: 'error', signal, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` }, body: JSON.stringify(body) });
     } catch (e) {
       if (signal?.aborted) throw e;
       // a network-level failure here is almost always CORS: the provider does not accept browser requests

@@ -5,8 +5,32 @@ import { readFileSync } from 'node:fs';
 import { mergedWrite, createStore } from '../runtime/supabase.js';
 import { fakeClient } from './fake_supabase.mjs';
 import { parseDictionary, cleanText, audioUrl } from '../runtime/mw-parse.js';
+import { createSample, normalizeAiBase } from '../runtime/ai.js';
 
 const here = (p) => new URL(p, import.meta.url);
+
+// --- AI endpoint transport: remote credentials require HTTPS and cannot follow redirects ---
+{
+  assert.equal(normalizeAiBase('HTTPS://Example.com/v1'), 'https://example.com/v1');
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) assert.match(normalizeAiBase(`http://${host}:8080/v1`), /^http:/);
+  for (const base of ['http://example.com/v1', 'http://localhost.example/v1', 'ftp://example.com/v1', '/v1']) {
+    assert.throws(() => normalizeAiBase(base), e => e.code === 'invalid_ai_endpoint');
+  }
+
+  const originalFetch = globalThis.fetch;
+  let request;
+  let requestCount = 0;
+  try {
+    globalThis.fetch = async (...args) => { requestCount++; request = args; return { ok: false, status: 401, json: async () => ({}) }; };
+    await assert.rejects(createSample({ base: 'http://example.com/v1', model: 'test', key: 'secret' })('hello'), e => e.code === 'invalid_ai_endpoint');
+    assert.equal(requestCount, 0, 'an unsafe stored base never reaches fetch');
+    await assert.rejects(createSample({ base: 'https://example.com/v1/', model: 'test', key: 'secret' })('hello'), e => e.code === 'not_granted');
+    assert.equal(requestCount, 1);
+    assert.equal(request[0], 'https://example.com/v1/chat/completions');
+    assert.equal(request[1].redirect, 'error');
+    assert.equal(request[1].headers.Authorization, 'Bearer secret');
+  } finally { globalThis.fetch = originalFetch; }
+}
 
 // --- sync merge rules: a stale tab or device can't roll data back ---
 {
@@ -33,6 +57,22 @@ const here = (p) => new URL(p, import.meta.url);
   assert.equal(cleanText('{bc}to calm {it}someone{/it}'), 'to calm someone');
   assert.match(audioUrl('placat01'), /\/p\/placat01\.mp3$/);
   assert.equal(parseDictionary(['placard', 'placid'], 'plaacate').status !== 'entry', true, 'suggestions are not an entry');
+  const entryWithHom = (hom) => {
+    const input = structuredClone(raw);
+    input[0].hom = hom;
+    return parseDictionary(input, 'placate').entries[0];
+  };
+  assert.equal(entryWithHom(1).hom, 1, 'numeric homograph identifiers are kept');
+  assert.equal(entryWithHom(10).hom, 10, 'the parser keeps identifiers within its entry limit');
+  for (const hom of ['1', '<img src=x onerror=alert(1)>', {}, [], 1.5, 0, 11, Number.MAX_SAFE_INTEGER]) {
+    assert.equal(Object.hasOwn(entryWithHom(hom), 'hom'), false, 'invalid homograph metadata is rejected');
+  }
+}
+
+// --- MW rendering: defense in depth for unparsed or previously cached payloads ---
+{
+  const src = readFileSync(here('../app.js'), 'utf8');
+  assert.match(src, /e\.hom \? `<sup>\$\{esc\(e\.hom\)\}<\/sup>` : ''/, 'homograph metadata is escaped at the HTML sink');
 }
 
 // --- bundled deck: shape the app relies on, original content flags ---

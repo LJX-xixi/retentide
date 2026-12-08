@@ -6,7 +6,7 @@
 //   user, downloads
 // Keys and settings live in this browser's localStorage under `ovd-config`; nothing is sent anywhere except the
 // services the learner configured.
-import { createSample } from './ai.js';
+import { createSample, normalizeAiBase } from './ai.js';
 import { createMw } from './mw.js';
 
 const CFG_KEY = 'ovd-config', ACCOUNT_KEY = 'ovd-account', PROGRESS = 'ovd-progress-v1:';
@@ -69,7 +69,9 @@ window.vocabRuntime = {
   setLang(v) { ls.set('ovd-lang', v === 'en' ? 'en' : 'zh'); },
   saveConfig(next) {
     const clean = (o) => Object.fromEntries(Object.entries(o || {}).filter(([, v]) => v));
-    ls.set(CFG_KEY, JSON.stringify({ ai: clean(next.ai), mw: clean(next.mw), sb: clean(next.sb) }));
+    const ai = clean(next.ai);
+    if (ai.base) ai.base = normalizeAiBase(ai.base);
+    ls.set(CFG_KEY, JSON.stringify({ ai, mw: clean(next.mw), sb: clean(next.sb) }));
   },
   async signIn(email) {
     const x = await client(); if (!x) throw new Error('Supabase is not configured');
