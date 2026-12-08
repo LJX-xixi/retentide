@@ -10,7 +10,7 @@ It runs in the browser with no account. The AI tutor, dictionary and sync use yo
 
 ## Learning with the AI tutor
 
-Connect any OpenAI-compatible endpoint that accepts browser requests, and the tutor can:
+Connect any OpenAI-compatible HTTPS endpoint that accepts browser requests (or a loopback HTTP endpoint for a local model), and the tutor can:
 
 - explain a word: its roots or a memory hook, how it differs from look-alikes and near-synonyms, and new
   example sentences;
@@ -102,7 +102,8 @@ be checked on real use. They are open questions, not claims:
 
 - Without Supabase, progress lives in browser storage (a few MB), so export a backup now and then.
 - AI providers must support OpenAI-compatible Chat Completions, streaming, JSON and tool calls, and allow
-  browser requests (CORS). Choose your own provider and model in Settings. Keys entered in the browser are
+  browser requests (CORS). Remote endpoints must use HTTPS; HTTP is accepted only for `localhost`, `127.0.0.1`
+  and `[::1]` local models. Choose your own provider and model in Settings. Keys entered in the browser are
   visible to anyone using that browser profile.
 - FSRS uses its default parameters; there is no per-user parameter fitting yet.
 

@@ -1815,7 +1815,7 @@ function mwDocHtml(doc, word, { open = false } = {}) {
   const senseRow = (sn) => `<div class="mw-sense"><span class="mw-sn">${esc(sn.sn || '·')}</span><span>${esc(sn.def)}${sn.sub ? `<span class="muted">；${esc(sn.sub.sd)}: ${esc(sn.sub.def)}</span>` : ''}${sn.lbs?.length ? ` <span class="muted small">[${esc(sn.lbs.join(', '))}]</span>` : ''}${sn.ex?.[0] ? `<br><i class="muted">${esc(sn.ex[0])}</i>` : ''}</span></div>`;
   const groups = doc.entries.map((e) => {
     const live = e.senses.filter((x) => !x.archaic), old = e.senses.filter((x) => x.archaic);
-    return `<div class="mw-entry"><div class="mw-hw"><b>${esc(e.hw)}</b>${e.hom ? `<sup>${e.hom}</sup>` : ''} <i class="muted">${esc(e.fl)}</i>${entryProns(e).map((v) => ' ' + pronOne(e.hw, v)).join('')}${e.see ? ` <span class="muted small">${esc(e.see)}</span>` : ''}</div>
+    return `<div class="mw-entry"><div class="mw-hw"><b>${esc(e.hw)}</b>${e.hom ? `<sup>${esc(e.hom)}</sup>` : ''} <i class="muted">${esc(e.fl)}</i>${entryProns(e).map((v) => ' ' + pronOne(e.hw, v)).join('')}${e.see ? ` <span class="muted small">${esc(e.see)}</span>` : ''}</div>
       ${live.map(senseRow).join('')}
       ${old.length ? `<details class="mw-old"><summary class="small muted">${L(`古旧或少见义项 ${old.length} 个`, `${old.length} archaic or rare sense${old.length > 1 ? 's' : ''}`)}</summary>${old.map(senseRow).join('')}</details>` : ''}
       ${e.dros?.length ? e.dros.map((d) => `<div class="mw-dro"><b>${esc(d.phrase)}</b> ${d.senses.map((x) => esc(x.def)).join('；')}</div>`).join('') : ''}
@@ -2958,7 +2958,7 @@ function renderSettings() {
   </section>
   <section class="sec">
     <h2>${L('AI 助教（可选，自带 key）', 'AI tutor (optional, bring your own key)')}</h2>
-    <div class="muted small">${L('讲解、出新题、判写释义题需要一个 AI 接口。不填也能正常背词。key 只存在这台设备的浏览器里，请求从浏览器直接发给你填的服务商。', 'Explanations, new questions and grading written answers need an AI API. Everything else works without one. The key stays in this browser, and requests go straight from the browser to the provider you enter.')}</div>
+    <div class="muted small">${L('讲解、出新题、判写释义题需要一个 AI 接口。不填也能正常背词。key 只存在这台设备的浏览器里，请求从浏览器直接发给你填的服务商。接口须使用 HTTPS；本机 localhost、127.0.0.1 和 [::1] 可使用 HTTP。', 'Explanations, new questions and grading written answers need an AI API. Everything else works without one. The key stays in this browser, and requests go straight from the browser to the provider you enter. Endpoints must use HTTPS; local HTTP is allowed for localhost, 127.0.0.1 and [::1].')}</div>
     <div class="field"><label for="aibase">${L('接口地址（OpenAI 兼容）', 'API base URL (OpenAI-compatible)')}</label><input id="aibase" placeholder="https://api.openai.com/v1" value="${esc(cfg.ai?.base || '')}" autocomplete="off"></div>
     <div class="field"><label for="aimodel">${L('模型', 'Model')}</label><input id="aimodel" placeholder="gpt-4o-mini" value="${esc(cfg.ai?.model || '')}" autocomplete="off"></div>
     <div class="field"><label for="aikey">API key</label><input id="aikey" type="password" value="${esc(cfg.ai?.key || '')}" autocomplete="off"></div>
@@ -3006,7 +3006,13 @@ function renderSettings() {
   $('#lang').addEventListener('change', (e) => { RT.setLang?.(e.target.value); location.reload(); });
   $('#savecfg').addEventListener('click', () => {
     const v = (id) => $('#' + id).value.trim();
-    RT.saveConfig?.({ ai: { base: v('aibase'), model: v('aimodel'), key: v('aikey') }, mw: { dict: v('mwdict'), thes: v('mwthes') }, sb: { url: v('sburl'), anon: v('sbanon') } });
+    try {
+      RT.saveConfig?.({ ai: { base: v('aibase'), model: v('aimodel'), key: v('aikey') }, mw: { dict: v('mwdict'), thes: v('mwthes') }, sb: { url: v('sburl'), anon: v('sbanon') } });
+    } catch (err) {
+      toast(err?.code === 'invalid_ai_endpoint' ? L('AI 接口须使用 HTTPS；只有本机 localhost、127.0.0.1 和 [::1] 可使用 HTTP', 'The AI endpoint must use HTTPS; only local HTTP on localhost, 127.0.0.1 or [::1] is allowed') : L('设置未保存：', 'Settings were not saved: ') + (err?.message || err), 4000);
+      $('#aibase').focus();
+      return;
+    }
     toast(L('已保存，重新载入中', 'Saved; reloading')); setTimeout(() => location.reload(), 500);
   });
   $('#sbin')?.addEventListener('click', async (e) => {

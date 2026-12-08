@@ -126,7 +126,7 @@ function parseEntry(e) {
     fl: e.fl || (e.cxs ? 'cross-reference' : ''),
     senses: readDef(e.def, id, labelsOf(e)),
   };
-  if (e.hom) entry.hom = e.hom;
+  if (Number.isSafeInteger(e.hom) && e.hom > 0 && e.hom <= MAX_ENTRIES) entry.hom = e.hom;
   if (prs?.mw) entry.prs = prs.mw;
   const audio = (e.hwi?.prs || []).map((p) => p?.sound?.audio).find(Boolean);
   if (audio) entry.audio = audioUrl(audio);
