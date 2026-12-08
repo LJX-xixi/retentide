@@ -4,6 +4,8 @@
 //   sample.json(prompt, opts) -> parsed JSON value
 // Streams with server-sent events and runs up to six rounds of tool calls (the app's word-bank tool).
 
+const MAX_TOOL_CALLS = 12;
+
 export async function* sseEvents(body) {
   const reader = body.getReader(), decoder = new TextDecoder();
   let pending = '';
@@ -68,7 +70,7 @@ export function createSample({ base, model, key }) {
       last.content = [{ type: 'text', text: last.content }, ...await Promise.all(opts.images.slice(0, 3).map(async (f) => ({ type: 'image_url', image_url: { url: await fileData(f) } })))];
     }
     const tools = (opts.tools || []).map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.inputSchema || { type: 'object', properties: {} } } }));
-    let text = '', truncated = false;
+    let text = '', truncated = false, toolCallCount = 0;
     try {
       for (let round = 0; round < 6; round++) {
         const body = { model, messages, stream: true, ...(tools.length ? { tools } : {}), ...(opts.json ? { response_format: { type: 'json_object' } } : {}) };
@@ -82,17 +84,22 @@ export function createSample({ base, model, key }) {
           const d = choice.delta || {};
           if (d.content) { content += d.content; text += d.content; opts.onText?.({ text, delta: d.content }); }
           for (const c of d.tool_calls || []) {
-            const t = calls[c.index ?? 0] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
+            const index = c.index ?? 0;
+            if (!Number.isInteger(index) || index < 0 || index >= MAX_TOOL_CALLS) throw new Error('Too many tool calls; narrow the question and try again.');
+            const t = calls[index] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
             if (c.id) t.id = c.id; if (c.function?.name) t.function.name += c.function.name; if (c.function?.arguments) t.function.arguments += c.function.arguments;
           }
         }
         truncated = finish === 'length';
-        if (!calls.length) {
+        const roundCalls = calls.filter(Boolean);
+        if (!roundCalls.length) {
           if (!text.trim()) throw new Error('The model returned no text; try again.');
           return { text, truncated, modelTierApplied: opts.modelTier || 'default' };
         }
-        messages.push({ role: 'assistant', content: content || null, tool_calls: calls });
-        for (const call of calls) {
+        if (toolCallCount + roundCalls.length > MAX_TOOL_CALLS) throw new Error('Too many tool calls; narrow the question and try again.');
+        toolCallCount += roundCalls.length;
+        messages.push({ role: 'assistant', content: content || null, tool_calls: roundCalls });
+        for (const call of roundCalls) {
           if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
           const tool = opts.tools?.find((t) => t.name === call.function.name);
           let result;

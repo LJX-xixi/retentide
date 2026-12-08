@@ -18,6 +18,7 @@ Data
 Loaded at runtime from third parties (not redistributed)
   Fonts: Literata, IBM Plex Sans, IBM Plex Mono via Google Fonts — SIL Open Font License 1.1.
   supabase-js 2.45.4 via cdn.jsdelivr.net — MIT License (only when the user configures Supabase).
+    The SHA-384 digest in runtime/supabase.js and index.html pins the npm release’s dist/umd/supabase.js.
   Merriam-Webster Collegiate Dictionary and Thesaurus APIs — called with each user's own keys, under
     Merriam-Webster's terms (https://dictionaryapi.com/info/terms-of-service). Not covered by this
     project's licenses. This project is not affiliated with or endorsed by Merriam-Webster.
