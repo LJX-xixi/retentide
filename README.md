@@ -75,7 +75,7 @@ the dictionary parser (on a hand-written fixture) and the sample deck's format. 
 ## Project layout
 
 ```
-index.html, app.js, chat.js, practice.js   the app (vanilla JS)
+index.html, app.js, progress.js, chat.js, practice.js   the app (vanilla JS)
 runtime/          storage, AI, dictionary adapters behind window.vocabRuntime
 i18n/             L(zh, en) helper for the two interface languages
 data/             sample deck (CC BY 4.0) and import formats

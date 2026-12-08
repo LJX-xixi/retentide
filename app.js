@@ -99,13 +99,21 @@ function restoredPrefs(saved) {
 }
 
 function freshLocal() {
-  return { v: 1, cards: {}, prefs: { ...DEFAULT_PREFS, pv: PREFS_VERSION }, dirty: {}, dirtyS: {}, dirtyP: false, sessions: {}, ai: {}, custom: {}, times: { mc: [], cloze: [], type: [] }, diag: null,
-    chats: {}, dirtyC: {}, notes: {}, dirtyN: {}, partsQ: {}, asked: {}, dirtyA: false, lookups: {}, dirtyL: false, dirtyU: {}, drill: {}, dirtyDr: false };
+  const state = {
+    v: 1, prefs: { ...DEFAULT_PREFS, pv: PREFS_VERSION }, times: { mc: [], cloze: [], type: [] },
+    diag: null, dirtyP: false, dirtyA: false, dirtyL: false, dirtyDr: false,
+  };
+  for (const key of ['cards', 'sessions', 'custom', 'ai', 'notes', 'chats', 'partsQ', 'lookups', 'asked', 'drill',
+    'dirty', 'dirtyS', 'dirtyC', 'dirtyN', 'dirtyU']) state[key] = Object.create(null);
+  return state;
 }
 function loadLocal() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) { const L = JSON.parse(raw); const f = freshLocal(); return { ...f, ...L, prefs: restoredPrefs(L.prefs), times: { ...f.times, ...L.times } }; }
+    if (raw) {
+      const L = checkedLocalState(JSON.parse(raw)), f = freshLocal();
+      return { ...f, ...L, times: { ...f.times, ...L.times } };
+    }
   } catch (e) { /* storage blocked or corrupt: start fresh */ }
   return freshLocal();
 }
@@ -114,6 +122,7 @@ function loadLocal() {
 // answers, notes or conversations; a `storage` event brings the other tab's changes in live.
 function mergeLocal(o) {
   if (!o || typeof o !== 'object') return { cards: false, custom: false };
+  o = checkedLocalState(o);
   const L = S.L;
   const changed = { cards: false, custom: false };
   for (const [id, c] of Object.entries(o.cards || {})) {
@@ -146,10 +155,17 @@ const cstamp = (w) => w?.u || w?.added || 0;
 let saveTimer = null;
 function saveLocal(now = false) {
   clearTimeout(saveTimer);
-  if (window.vocabRuntime?.frozen) return;   // switching account: this page's store is about to be replaced
   const run = () => {
+    if (S.erasing || window.vocabRuntime?.frozen) return;
     try {
-      try { const raw = localStorage.getItem(LS_KEY); if (raw && raw !== S.lastSaved) mergeLocal(JSON.parse(raw)); } catch (e) { /* unreadable: overwrite */ }
+      try {
+        const raw = localStorage.getItem(LS_KEY);
+        if (raw && raw !== S.lastSaved) {
+          const stored = JSON.parse(raw);
+          if (resetInOtherTab(stored)) return;
+          mergeLocal(stored);
+        }
+      } catch (e) { /* unreadable: overwrite */ }
       // keep 35 days of session logs locally
       const cutoff = dayKey(Date.now() - 35 * DAY);
       for (const [sid, s] of Object.entries(S.L.sessions)) if (s.date < cutoff && !S.L.dirtyS[sid]) delete S.L.sessions[sid];
@@ -246,7 +262,16 @@ const lookedUpRecently = (id) => lookupsOf(id, LOOKUP_CAP_MS).length > 0;
 // The db delivers snapshot data frozen. The app edits what it reads (chat messages, the MW index,
 // cached questions), so every read goes through this wrapper and hands back a writable copy.
 const thaw = (v) => (v == null ? v : structuredClone(v));
-function thawSnap(snap) { return { id: snap.id, exists: snap.exists, metadata: snap.metadata, data: () => thaw(snap.data()) }; }
+function thawSnap(snap, path, onInvalid) {
+  try {
+    const value = snap.exists ? checkedCloudProgress(path, thaw(snap.data()), onInvalid) : undefined;
+    return { id: snap.id, exists: snap.exists, metadata: snap.metadata, data: () => value };
+  } catch (err) {
+    if (!onInvalid) throw err;
+    onInvalid(path);
+    return { id: snap.id, exists: false, invalid: true };
+  }
+}
 function thawDb(db) {
   const query = (q) => ({
     path: q.path,
@@ -254,15 +279,16 @@ function thawDb(db) {
     orderBy: (...a) => query(q.orderBy(...a)),
     limit: (n) => query(q.limit(n)),
     doc: (id) => docRef(q.doc(id)),
-    get: async () => { const snap = await q.get(); const docs = snap.docs.map(thawSnap); return { docs, size: docs.length, empty: !docs.length, metadata: snap.metadata }; },
+    get: async (onInvalid) => { const snap = await q.get(); const docs = snap.docs.map(d => thawSnap(d, q.path + '/' + d.id, onInvalid)).filter(d => !d.invalid); return { docs, size: docs.length, empty: !docs.length, metadata: snap.metadata }; },
   });
   const docRef = (r) => ({
     id: r.id, path: r.path,
-    get: async () => thawSnap(await r.get()),
+    get: async (onInvalid) => thawSnap(await r.get(), r.path, onInvalid),
     set: (d) => r.set(d), update: (d) => r.update(d), delete: () => r.delete(),
     collection: (p) => query(r.collection(p)),
   });
-  return { doc: (p) => docRef(db.doc(p)), collection: (p) => query(db.collection(p)) };
+  return { doc: (p) => docRef(db.doc(p)), collection: (p) => query(db.collection(p)),
+    getGeneration: () => db.getGeneration(), erase: () => db.erase() };
 }
 async function useCap(name) {
   try { return window.vocabRuntime?.use ? await window.vocabRuntime.use(name) : null; } catch (e) { return null; }
@@ -274,11 +300,40 @@ const bucketOf = (id) => { let h = 0; for (const ch of id) h = (h * 31 + ch.char
 function markDirty(id) { S.L.dirty[id] = 1; }
 function setSync(state, msg = '') { S.sync = { ...S.sync, state, msg, at: state === 'ok' ? Date.now() : S.sync.at }; paintSyncChip(); }
 
+function mergePendingProgress() {
+  const account = window.vocabRuntime.account;
+  if (!account || window.vocabRuntime.frozen) return;
+  const scoped = 'ovd-pending-merge:' + account.id;
+  try {
+    const key = localStorage.getItem(scoped) !== null ? scoped : 'ovd-pending-merge';
+    const pending = localStorage.getItem(key);
+    if (!pending) return;
+    const raw = JSON.parse(pending);
+    if (raw.partsQ) raw.parts = raw.partsQ;
+    mergeIntoLocal(readBackupProgress(raw));
+    indexWords(S.data); saveLocal(true);
+    if (localStorage.getItem(LS_KEY) === S.lastSaved) localStorage.removeItem(key);
+  } catch (err) { toast(L('登录前的进度暂未导入', 'Pre-login progress could not be imported')); }
+}
+
 async function pull() {
-  if (!S.db || window.vocabRuntime?.frozen) return;
+  if (!S.db || S.erasing || window.vocabRuntime?.frozen) return;
+  let invalidRecords = 0;
+  const skipCardIds = new Set(), skipBuckets = new Set(), skipCustom = new Set();
+  const onInvalid = (path, key) => {
+    invalidRecords++;
+    if (path?.startsWith('me/cards/b/')) {
+      if (key !== undefined) skipCardIds.add(key); else skipBuckets.add(path.split('/').pop());
+    } else if (path?.startsWith('me/custom/w/')) skipCustom.add(path.split('/').pop());
+  };
   setSync('syncing');
   try {
-    const snap = await S.db.collection('me/cards/b').get();
+    const generation = await S.db.getGeneration();
+    if (generation !== undefined && generation !== (S.L.generation ?? null)) {
+      replaceErasedProgress(generation);
+      return;
+    }
+    const snap = await S.db.collection('me/cards/b').get(onInvalid);
     const remoteIds = new Set();
     for (const d of snap.docs) {
       const c = d.data()?.c || {};
@@ -289,16 +344,16 @@ async function pull() {
         else if ((lc.u || 0) > (rc.u || 0)) markDirty(id);
       }
     }
-    for (const id of Object.keys(S.L.cards)) if (!remoteIds.has(id)) markDirty(id);
+    for (const id of Object.keys(S.L.cards)) if (!remoteIds.has(id) && !skipCardIds.has(id) && !skipBuckets.has(bucketOf(id))) markDirty(id);
 
-    const p = await S.db.doc('me/prefs').get();
+    const p = await S.db.doc('me/prefs').get(onInvalid);
     if (p.exists) {
       const rp = p.data();
       if ((rp.u || 0) > (S.L.prefs.u || 0)) S.L.prefs = restoredPrefs(rp);
       else if ((S.L.prefs.u || 0) > (rp.u || 0)) S.L.dirtyP = true;
-    } else if (S.L.prefs.u) S.L.dirtyP = true;
+    } else if (!p.invalid && S.L.prefs.u) S.L.dirtyP = true;
 
-    const cs = await S.db.collection('me/custom/w').get();
+    const cs = await S.db.collection('me/custom/w').get(onInvalid);
     let customChanged = false;
     const remoteCustom = new Set();
     for (const d of cs.docs) {
@@ -307,26 +362,26 @@ async function pull() {
       if (!l || cstamp(r) > cstamp(l)) { S.L.custom[d.id] = r; delete (S.L.dirtyU ||= {})[d.id]; customChanged = true; }
       else if (cstamp(l) > cstamp(r)) (S.L.dirtyU ||= {})[d.id] = 1;
     }
-    for (const id of Object.keys(S.L.custom)) if (!remoteCustom.has(id)) (S.L.dirtyU ||= {})[id] = 1;
+    for (const id of Object.keys(S.L.custom)) if (!remoteCustom.has(id) && !skipCustom.has(id)) (S.L.dirtyU ||= {})[id] = 1;
     if (customChanged && S.data) indexWords(S.data);
 
     try {
-      const ns = await S.db.collection('me/notes/w').get();
+      const ns = await S.db.collection('me/notes/w').get(onInvalid);
       for (const d of ns.docs) {
         const r = d.data();
         if (!S.L.dirtyN[d.id] || (r.u || 0) > (S.L.notes[d.id]?.u || 0)) S.L.notes[d.id] = r;
       }
-      const lk = await S.db.doc('me/lookups').get();
+      const lk = await S.db.doc('me/lookups').get(onInvalid);
       if (lk.exists && mergeLookups(lk.data().ids)) saveLocal();
-      const dr = await S.db.doc('me/drill').get();
+      const dr = await S.db.doc('me/drill').get(onInvalid);
       if (dr.exists) {
         const remote = dr.data().r || {};
         mergeDrill(remote);
         if (Object.entries(S.L.drill || {}).some(([id, r]) => (r.t || 0) > (remote[id]?.t || 0))) S.L.dirtyDr = true;
       }
-      const ask = await S.db.doc('me/chatwords').get();
+      const ask = await S.db.doc('me/chatwords').get(onInvalid);
       if (ask.exists) for (const [id, t] of Object.entries(ask.data().ids || {})) if (t > (S.L.asked[id] || 0)) S.L.asked[id] = t;
-      const chs = await S.db.collection('me/chat/c').orderBy('updated', 'desc').limit(60).get();
+      const chs = await S.db.collection('me/chat/c').orderBy('updated', 'desc').limit(60).get(onInvalid);
       for (const d of chs.docs) {
         const r = d.data();
         if ((r.updated || 0) > (S.L.chats[d.id]?.updated || 0)) S.L.chats[d.id] = r;
@@ -336,7 +391,7 @@ async function pull() {
     } catch (e) { if (['revoked', 'not_granted'].includes(e?.code)) throw e; /* chats and notes catch up next pull */ }
 
     const cutoff = dayKey(Date.now() - 30 * DAY);
-    const ls = await S.db.collection('me/logs/s').where('date', '>=', cutoff).get();
+    const ls = await S.db.collection('me/logs/s').where('date', '>=', cutoff).get(onInvalid);
     const remoteS = new Map();
     for (const d of ls.docs) {
       const r = d.data();
@@ -346,9 +401,11 @@ async function pull() {
     }
     // logs this device has that the cloud is missing (or has fewer answers of) go up again
     for (const [sid, l] of Object.entries(S.L.sessions)) if (l.date >= cutoff && (l.items?.length || 0) > (remoteS.get(sid) ?? -1)) S.L.dirtyS[sid] = 1;
+    if (!S.erasing && !invalidRecords) mergePendingProgress();
     saveLocal();
     setSync('ok');
     await push();
+    if (invalidRecords) setSync('error', L('已跳过格式无效的云端记录', 'Skipped invalid cloud records'));
   } catch (e) {
     handleSyncError(e);
   }
@@ -356,7 +413,7 @@ async function pull() {
 
 let pushing = false, pushAgain = false, retryDelay = 1000;
 async function push() {
-  if (!S.db || S.readOnly || window.vocabRuntime?.frozen) return;
+  if (!S.db || S.readOnly || S.erasing || window.vocabRuntime?.frozen) return;
   if (pushing) { pushAgain = true; return; }
   clearTimeout(pushTimer);
   pushing = true;
@@ -418,9 +475,10 @@ async function push() {
     retryDelay = 1000;
     setSync('ok');
   } catch (e) {
+    if (e?.message === 'progress_generation_changed') { await pull(); return; }
     handleSyncError(e);
     // Keep dirty session logs until both the document and its analysis rows have been acknowledged.
-    if (S.db && !S.readOnly && !window.vocabRuntime?.frozen && navigator.onLine !== false) {
+    if (S.db && !S.erasing && !S.readOnly && !window.vocabRuntime?.frozen && navigator.onLine !== false) {
       clearTimeout(pushTimer);
       pushTimer = setTimeout(push, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 60000);
@@ -444,6 +502,7 @@ function handleSyncError(e) {
 }
 let pushTimer = null;
 function schedulePush(fast = false) {
+  if (S.erasing || window.vocabRuntime?.frozen) return;
   clearTimeout(pushTimer);
   const pending = Object.keys(S.L.dirty).length;
   pushTimer = setTimeout(push, fast || pending >= 12 ? 300 : 4000);
@@ -452,7 +511,11 @@ window.addEventListener('online', () => push());
 window.addEventListener('storage', (e) => {
   if (e.key !== LS_KEY || !e.newValue || !S.L || !S.words.length) return;
   let changed;
-  try { changed = mergeLocal(JSON.parse(e.newValue)); } catch (err) { return; }
+  try {
+    const other = JSON.parse(e.newValue);
+    if (resetInOtherTab(other)) return;
+    changed = mergeLocal(other);
+  } catch (err) { return; }
   if (changed.custom && S.data) indexWords(S.data);
   // refresh what's on screen unless the viewer is mid-session or typing
   const typing = document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName);
@@ -3045,7 +3108,7 @@ function renderSettings() {
   $('#export').addEventListener('click', (e) => exportProgress(e.currentTarget));
   $('#importf').addEventListener('change', importProgress);
   $('#reset').addEventListener('click', () => {
-    $('#resetconfirm').innerHTML = `<div class="feedback">${L('会删除这台设备和云端的全部学习记录，不能恢复。建议先导出备份。', 'This deletes all study records on this device and in the cloud, and can’t be undone. Export a backup first.')}<div class="row" style="margin-top:8px"><button class="btn sm" id="reset-yes" style="border-color:var(--bad);color:var(--bad)">${L('确认清空', 'Erase everything')}</button><button class="btn sm" id="reset-no">${L('取消', 'Cancel')}</button></div></div>`;
+    $('#resetconfirm').innerHTML = `<div class="feedback">${L('会删除此账号的学习记录、笔记、对话及自定义词。导入的词表、题集和连接设置会保留。建议先导出备份。', 'This erases study records, notes, chats and custom words for this account. Imported decks, question sets and connection settings are kept. Export a backup first.')}<div class="row" style="margin-top:8px"><button class="btn sm" id="reset-yes" style="border-color:var(--bad);color:var(--bad)">${L('确认清空', 'Erase everything')}</button><button class="btn sm" id="reset-no">${L('取消', 'Cancel')}</button></div></div>`;
     $('#reset-no').addEventListener('click', () => { $('#resetconfirm').innerHTML = ''; });
     $('#reset-yes').addEventListener('click', resetAll);
   });
@@ -3101,6 +3164,9 @@ async function backupData() {
       d.complete = true;
     } catch (e) { d.complete = false; }
   }
+  for (const [key, part] of Object.entries(S.L.partsQ || {})) {
+    if (part.n < (d.chats[part.cid]?.parts || 0)) d.parts[key] = part;
+  }
   return d;
 }
 async function exportProgress(btn) {
@@ -3122,7 +3188,13 @@ async function importProgress(e) {
   const f = e.target.files?.[0]; if (!f) return;
   e.target.value = '';
   let d;
-  try { d = JSON.parse(await f.text()); if (d.app !== APP_ID || !d.cards) throw new Error('bad'); validateBackupChatParts(d); }
+  try {
+    const raw = JSON.parse(await f.text());
+    if (raw.app !== APP_ID) throw new Error('invalid_app');
+    d = readBackupProgress(raw);
+    if (Object.hasOwn(raw, 'deck')) d.deck = raw.deck;
+    if (Object.hasOwn(raw, 'questionSet')) d.questionSet = raw.questionSet;
+  }
   catch (err) { toast(L('文件格式不对：请选择从这里导出的 JSON', 'Wrong file format: choose a JSON exported from this app')); return; }
   try { restoreBackupMaterials(d); }
   catch (err) { toast(L('无法恢复词表或题集：检查备份格式和浏览器存储空间', 'Could not restore the word list or question set: check the backup and browser storage space')); return; }
@@ -3168,10 +3240,13 @@ function validateBackupChatParts(d) {
         !part || typeof part !== 'object' || Array.isArray(part) || part.cid !== cid || part.n !== index) throw new Error('invalid_chat_part');
   }
 }
+function readBackupProgress(raw) {
+  validateBackupChatParts(raw);
+  return validateProgressData(raw);
+}
 // Item-by-item merge, newest wins; everything taken in is queued for upload. Used by backup import and when
 // progress made before signing in moves into the account (runtime/index.js leaves it in ovd-pending-merge).
 function mergeIntoLocal(d) {
-  validateBackupChatParts(d);
   const LS = S.L;
   let n = 0;
   for (const [id, c] of Object.entries(d.cards)) { const l = LS.cards[id]; if (!l || (c.u || 0) > (l.u || 0)) { LS.cards[id] = c; markDirty(id); n++; } }
@@ -3191,18 +3266,54 @@ function mergeIntoLocal(d) {
   if (mergeDrill(d.drill)) LS.dirtyDr = true;
   return { n, nc };
 }
+function resetInOtherTab(stored) {
+  if ((stored.generation ?? null) === (S.L.generation ?? null)) return false;
+  window.vocabRuntime.frozen = true;
+  location.reload();
+  return true;
+}
+
+function replaceErasedProgress(generation) {
+  const raw = localStorage.getItem(LS_KEY);
+  if (raw && resetInOtherTab(JSON.parse(raw))) return;
+  const empty = { ...freshLocal(), generation };
+  // Replace directly: saveLocal normally merges other tabs' records before writing.
+  localStorage.setItem(LS_KEY, JSON.stringify(empty));
+  S.L = empty;
+  window.vocabRuntime.frozen = true;
+  location.reload();
+}
+
 async function resetAll() {
-  if (S.db && !S.readOnly) {
-    try {
-      for (let i = 0; i < NB; i++) await S.db.doc('me/cards/b/b' + String(i).padStart(2, '0')).delete();
-      const ls = await S.db.collection('me/logs/s').get();
-      for (const d of ls.docs) await S.db.doc('me/logs/s/' + d.id).delete();
-    } catch (e) { toast(L('云端没能全部清空：', 'Couldn’t fully clear the cloud: ') + (e?.message || e?.code)); }
+  if (S.erasing || window.vocabRuntime.frozen) return;
+  const cloudAccount = window.vocabRuntime.account;
+  if (cloudAccount && (!S.db || S.readOnly)) {
+    toast(L('请先连接云端，再清空此账号。', 'Connect to cloud sync before erasing this account.'));
+    return;
   }
-  const keep = { prefs: S.L.prefs, custom: S.L.custom, ai: S.L.ai };
-  S.L = { ...freshLocal(), ...keep };
-  saveLocal(true);
-  toast(L('进度已清空', 'Progress erased')); render();
+  S.erasing = true;
+  clearTimeout(saveTimer);
+  clearTimeout(pushTimer);
+  let cloudErased = false;
+  try {
+    const generation = cloudAccount ? await S.db.erase() : crypto.randomUUID();
+    cloudErased = !!cloudAccount;
+    if (cloudAccount) {
+      localStorage.removeItem('ovd-pending-merge:' + cloudAccount.id);
+      localStorage.removeItem('ovd-pending-merge');
+    }
+    replaceErasedProgress(generation);
+  } catch (err) {
+    if (cloudErased) {
+      window.vocabRuntime.frozen = true;
+      toast(L('云端已清空，本机存储更新失败。请重新加载。', 'Cloud progress was erased. Reload to clear the local copy.'));
+    } else {
+      S.erasing = false;
+      saveLocal();
+      if (S.db) schedulePush(true);
+      toast(L('清空失败：', 'Could not erase progress: ') + (err?.message || ''));
+    }
+  }
 }
 
 // ---------- deck ----------
@@ -3217,18 +3328,47 @@ async function loadDeck() {
 }
 // Imported entries get the fields the scheduler and question builder expect; confusable groups come from `conf`.
 function normalizeDeck(d) {
-  const words = (d.words || []).filter((w) => w?.w && w.senses?.length).map((w) => {
-    if (w.list != null && (!Number.isSafeInteger(w.list) || w.list < 1 || w.list > MAX_WORD_LIST)) throw new TypeError('invalid_word_list');
-    return {
-      ...w, id: w.id || slugId(w.w), tags: w.tags?.length ? w.tags : ['core'],
-      senses: w.senses.map((x) => ({ pos: x.pos || '', zh: x.zh || '', en: x.en || '', ex: (x.ex || []).filter((e) => e?.en) })),
-      syn: w.syn || [], ant: w.ant || [], df: typeof w.df === 'number' ? w.df : 0.5,
+  d = progressObject(d);
+  const textArray = (value, max = 200) => progressArray(value ?? [], (x) => progressString(x, max), 1000);
+  const words = progressArray(d.words, (value) => {
+    const w = progressObject(value), word = progressString(w.w, 120), id = progressId(w.id ?? slugId(word));
+    const out = {
+      id, w: word, tags: textArray(w.tags?.length ? w.tags : ['core'], 40), senses: progressArray(w.senses, validateProgressSense, 30),
+      syn: textArray(w.syn, 120), ant: textArray(w.ant, 120), df: Object.hasOwn(w, 'df') ? progressNumber(w.df, 0, 1) : 0.5,
     };
-  });
+    if (!out.w || !out.senses.length) invalidProgress();
+    progressPut(out, w, 'conf', (x) => progressIds(x, 1000));
+    progressPut(out, w, 'scr', progressBoolean);
+    progressPut(out, w, 'trapSenses', (x) => progressArray(x, validateProgressSense, 30));
+    progressPut(out, w, 'band', (x) => { if (!['basic', 'cet4', 'cet6', 'kaoyan'].includes(x)) invalidProgress(); return x; });
+    progressPut(out, w, 'examZh', (x) => progressString(x, 4000));
+    progressPut(out, w, 'rare', (x) => progressArray(x, (v) => progressNumber(v, 0, 100, true), 100));
+    progressPut(out, w, 'shift', progressBoolean);
+    progressPut(out, w, 'synOf', (x) => textArray(x, 120));
+    progressPut(out, w, 'late', progressBoolean);
+    if (w.list != null) {
+      if (!Number.isSafeInteger(w.list) || w.list < 1 || w.list > MAX_WORD_LIST) throw new TypeError('invalid_word_list');
+      out.list = w.list;
+    }
+    progressPut(out, w, 'section', (x) => progressNumber(x, 1, 100000, true));
+    progressPut(out, w, 'derived', (x) => progressArray(x, (value) => {
+      const y = progressObject(value);
+      return { w: progressString(y.w, 120), pos: progressString(y.pos ?? '', 80), zh: progressString(y.zh ?? '', 4000) };
+    }, 100));
+    return out;
+  }, 100000);
+  if (new Set(words.map((w) => w.id)).size !== words.length) invalidProgress();
   const ids = new Set(words.map((w) => w.id));
   for (const w of words) { if (w.conf) w.conf = w.conf.filter((c) => ids.has(c)); if (w.conf?.length && !w.tags.includes('confusable')) w.tags.push('confusable'); }
-  const groups = d.confusables?.length ? d.confusables : (() => { const seen = new Set(), g = []; for (const w of words) if (w.conf?.length && !seen.has(w.id)) { const grp = [w.id, ...w.conf]; grp.forEach((x) => seen.add(x)); g.push(grp); } return g; })();
-  return { version: 1, name: d.name || '', words, confusables: groups, forms: d.forms || {} };
+  const groups = d.confusables?.length ? progressArray(d.confusables, (g) => progressIds(g, 1000).filter((id) => ids.has(id)), 10000)
+    : (() => { const seen = new Set(), g = []; for (const w of words) if (w.conf?.length && !seen.has(w.id)) { const grp = [w.id, ...w.conf]; grp.forEach((x) => seen.add(x)); g.push(grp); } return g; })();
+  const forms = Object.hasOwn(d, 'forms') ? progressRecord(d.forms, (value) => {
+    if (!Array.isArray(value) || value.length < 1 || value.length > 2) invalidProgress();
+    const out = [progressId(value[0])];
+    if (value.length === 2) out.push(progressBoolean(value[1]));
+    return out;
+  }, 500000) : {};
+  return { version: 1, name: progressString(d.name ?? '', 500), words, confusables: groups.filter((g) => g.length > 1), forms };
 }
 const slugId = (w) => String(w).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 // CSV columns: word,pos,zh,en,example[,example_zh][,synonyms separated by ;]
@@ -3260,10 +3400,6 @@ function parseCsvDeck(text) {
 // ---------- boot ----------
 async function boot() {
   S.L = loadLocal();
-  try {
-    const pending = localStorage.getItem('ovd-pending-merge');
-    if (pending) { const d = JSON.parse(pending); if (d?.cards) { mergeIntoLocal(d); saveLocal(true); } localStorage.removeItem('ovd-pending-merge'); }
-  } catch (e) { /* a broken leftover is dropped */ }
   document.querySelectorAll('#tabs button').forEach((b) => b.addEventListener('click', () => { S.tab = b.dataset.tab; S.sub = null; window.scrollTo(0, 0); render(); }));
   try {
     S.data = await loadDeck();
@@ -3281,8 +3417,12 @@ async function boot() {
   if (user) {
     try { if (!(await user.isOwner())) { S.readOnly = true; } } catch (e) { /* treat as owner */ }
   }
-  if (db && !S.readOnly) { S.db = thawDb(db); await pull(); await loadMwIdx(); }
+  if (db && !S.readOnly) {
+    if ((S.L.generation ?? null) !== window.vocabRuntime.cloudGeneration) { window.vocabRuntime.frozen = true; location.reload(); return; }
+    S.db = thawDb(db); await pull(); await loadMwIdx();
+  }
   else if (S.readOnly) setSync('error', L('只有页面主人能保存进度，你的进度只存在本机', 'Only the page owner can save progress; yours stays on this device'));
+  if (window.vocabRuntime.frozen) return;
   migratePrefs();
   if (!S.session) render();
 }

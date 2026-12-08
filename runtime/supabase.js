@@ -44,7 +44,7 @@ function reviewRows(sid, items) {
   }));
 }
 
-export async function loadSupabase(cfg) {
+export async function loadSupabase(cfg, generation) {
   // Use the published browser bundle so one integrity check covers the client and its dependencies.
   const script = document.createElement('script');
   script.src = SUPABASE_JS;
@@ -56,7 +56,10 @@ export async function loadSupabase(cfg) {
     document.head.append(script);
   });
   const { createClient } = globalThis.supabase;
-  return createClient(cfg.url, cfg.anon, { auth: { persistSession: true, detectSessionInUrl: true, storageKey: 'ovd-sb-auth' } });
+  return createClient(cfg.url, cfg.anon, {
+    global: { headers: generation ? { 'x-retentide-generation': generation } : {} },
+    auth: { persistSession: true, detectSessionInUrl: true, storageKey: 'ovd-sb-auth' },
+  });
 }
 
 export function createStore(client, expectedUserId) {
@@ -122,5 +125,20 @@ export function createStore(client, expectedUserId) {
       return { docs, size: docs.length, empty: !docs.length };
     },
   });
-  return { doc, collection: coll };
+  async function getGeneration() {
+    const { data, error } = await client.rpc('progress_generation', { expected_user_id: expectedUserId });
+    // Existing projects can continue to sync before their owner installs migration 0002.
+    if (error?.code === 'PGRST202') return undefined;
+    if (error) throw new Error(error.message);
+    if (data !== null && typeof data !== 'string') throw new Error('Invalid progress reset marker');
+    return data;
+  }
+  async function erase() {
+    const { data, error } = await client.rpc('erase_progress', { expected_user_id: expectedUserId });
+    if (error?.code === 'PGRST202') throw new Error('Install 0002_erase_progress.sql in this Retentide project first');
+    if (error) throw new Error(error.message);
+    if (typeof data !== 'string' || !data) throw new Error('Missing progress reset marker');
+    return data;
+  }
+  return { doc, collection: coll, getGeneration, erase };
 }
