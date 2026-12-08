@@ -7,9 +7,14 @@
 function invalidProgress() { throw Object.assign(new Error('invalid_progress'), { code: 'invalid_progress' }); }
 function progressObject(x) { if (!x || typeof x !== 'object' || Array.isArray(x)) invalidProgress(); return x; }
 function progressString(x, max = 2000) { if (typeof x !== 'string' || x.length > max) invalidProgress(); return x; }
-function progressId(x) {
-  const id = progressString(x, 200);
-  if (!id || /[\0-\x1f\x7f/]/.test(id) || id === '__proto__') invalidProgress();
+function progressKey(value) {
+  const key = progressString(value, 200);
+  if (!key || /[\0-\x1f\x7f]/.test(key) || key === '__proto__') invalidProgress();
+  return key;
+}
+function progressId(value) {
+  const id = progressKey(value);
+  if (id.includes('/')) invalidProgress();
   return id;
 }
 function progressNumber(x, min = 0, max = Number.MAX_SAFE_INTEGER, integer = false) {
@@ -23,13 +28,13 @@ function progressArray(x, item, max = 1000) {
   if (!Array.isArray(x) || x.length > max) invalidProgress();
   return x.map(item);
 }
-function progressRecord(x, item, max = 100000, onInvalid, composite = false) {
+function progressRecord(x, item, max = 100000, onInvalid, checkKey = progressKey) {
   const entries = Object.entries(progressObject(x));
   if (entries.length > max) invalidProgress();
   const out = Object.create(null);
   for (const [key, value] of entries) {
     try {
-      if (!composite) progressId(key);
+      if (checkKey) checkKey(key);
       out[key] = item(value, key);
     } catch (err) {
       if (!onInvalid) throw err;
@@ -92,7 +97,8 @@ function validateProgressCard(value) {
 function validateProgressSessionItem(value) {
   const it = progressObject(value), out = {};
   const text = { e: 100, av: 100, c: 4000 };
-  for (const key of ['i', 'ci']) progressPut(out, it, key, progressId);
+  progressPut(out, it, 'i', progressKey);
+  progressPut(out, it, 'ci', progressKey);
   for (const [key, max] of Object.entries(text)) progressPut(out, it, key, (x) => progressString(x, max));
   const enums = {
     k: ['mc_def2word', 'mc_en2zh', 'mc_zh2en', 'mc_syn', 'cloze_book', 'ai_cloze', 'type_meaning', 'zhan', 'unskip', 'pre', 'screen', 'learn', 'practice', 'drill'],
@@ -236,7 +242,7 @@ function validateProgressData(value, onInvalid) {
   const d = progressObject(value), out = {};
   for (const [key, validate] of Object.entries(progressCollections)) {
     if (key !== 'cards' && !Object.hasOwn(d, key)) continue;
-    try { out[key] = progressRecord(d[key], validate, 100000, onInvalid, key === 'parts'); }
+    try { out[key] = progressRecord(d[key], validate, 100000, onInvalid, key === 'parts' ? null : key === 'notes' ? progressId : progressKey); }
     catch (err) { if (!onInvalid) throw err; onInvalid(key); out[key] = {}; }
   }
   for (const [key, validate] of [['prefs', validateProgressPrefs], ['diag', validateProgressDiag]]) {

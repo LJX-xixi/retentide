@@ -247,12 +247,12 @@ for (const readyState of ['loading', 'interactive', 'complete']) {
   const card = { st: 2, s: 4, d: 3, reps: 1, last: 1, due: 2, u: 1 };
   const note = { items: [{ t: 'Study <tags> as text', sk: 'n.|' + 'x'.repeat(240), src: 'me', at: 2 }], u: 2 };
   const backup = { cards: { constructor: card, newWord: { st: 0, intro: 1, u: 1 } },
-    drill: { q1: { p: [0, null], t: 1, ms: 100, ok: 0 } }, notes: { newWord: note } };
+    drill: { 'practice/1': { p: [0, null], t: 1, ms: 100, ok: 0 } }, notes: { newWord: note } };
   const restored = c.readBackupProgress(backup);
   assert.deepEqual(JSON.parse(JSON.stringify(restored.cards)), backup.cards);
   assert.deepEqual(JSON.parse(JSON.stringify(restored.notes.newWord)), note);
-  assert.deepEqual(Array.from(restored.drill.q1.p), [0, null]);
-  assert.equal(restored.drill.q1.n, 1);
+  assert.deepEqual(Array.from(restored.drill['practice/1'].p), [0, null]);
+  assert.equal(restored.drill['practice/1'].n, 1);
   assert.throws(() => c.readBackupProgress({ ...backup, cards: { wrong: { st: 2 } } }), /invalid_progress/);
   assert.throws(() => c.readBackupProgress({ ...backup, prefs: { boost: 'invalid list' } }), /invalid_progress/);
   const cached = c.checkedLocalState({ ...backup, cards: { ...backup.cards, broken: { st: 2, s: 'bad' } },
