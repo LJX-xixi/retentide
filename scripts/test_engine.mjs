@@ -8,6 +8,7 @@ import { parseDictionary, cleanText, audioUrl } from '../runtime/mw-parse.js';
 import { createSample, normalizeAiBase } from '../runtime/ai.js';
 
 const here = (p) => new URL(p, import.meta.url);
+const TEST_USER = '00000000-0000-4000-8000-000000000001';
 
 // --- AI endpoint transport: remote credentials require HTTPS and cannot follow redirects ---
 {
@@ -94,8 +95,9 @@ const here = (p) => new URL(p, import.meta.url);
 {
   const src = readFileSync(here('../app.js'), 'utf8');
   const grab = (name) => { const i = src.indexOf(`function ${name}(`); assert.ok(i >= 0, name); let depth = 0, j = src.indexOf('{', i); for (; j < src.length; j++) { if (src[j] === '{') depth++; else if (src[j] === '}' && --depth === 0) break; } return src.slice(i, j + 1); };
+  const maxList = src.match(/const MAX_WORD_LIST = .*;/)[0];
   const slug = src.match(/const slugId = .*;/)[0];
-  const mod = new Function(`${slug}\n${grab('parseCsvDeck')}\n${grab('normalizeDeck')}\nreturn { parseCsvDeck, normalizeDeck };`)();
+  const mod = new Function(`${maxList}\n${slug}\n${grab('parseCsvDeck')}\n${grab('normalizeDeck')}\nreturn { parseCsvDeck, normalizeDeck };`)();
   const csv = 'word,pos,zh,en,example,example_zh,synonyms\nplacate,v.t.,平息,to calm someone,"She tried to placate them, briefly.",她试图安抚他们。,appease;mollify\nplacate,v.t.,讨好,to win favour,,,\nplacid,adj.,平静的,calm and quiet,,,\n';
   const d = mod.normalizeDeck(mod.parseCsvDeck(csv));
   assert.equal(d.words.length, 2, 'rows of one word merge');
@@ -106,9 +108,17 @@ const here = (p) => new URL(p, import.meta.url);
   assert.equal(p.df, 0.5, 'default prior difficulty');
   const j = mod.normalizeDeck({ words: [{ w: 'Ab', senses: [{ en: 'x' }], conf: ['missing'] }] });
   assert.equal(j.words[0].id, 'ab'); assert.deepEqual(j.words[0].conf, []);
+  const listed = mod.normalizeDeck({ words: [{ w: 'Listed', list: 7, senses: [{ en: 'x' }] }] });
+  assert.equal(listed.words[0].list, 7, 'numeric word-list metadata kept');
+  assert.throws(() => mod.normalizeDeck({ words: [{ w: 'Markup', list: '<img src=x onerror=alert(1)>', senses: [{ en: 'x' }] }] }), /invalid_word_list/, 'markup word-list metadata rejected');
+  assert.throws(() => mod.normalizeDeck({ words: [{ w: 'Huge', list: 10_001, senses: [{ en: 'x' }] }] }), /invalid_word_list/, 'out-of-range word-list metadata rejected');
+  assert.match(src, /Word List \$\{esc\(w\.list\)\}/, 'entry word-list label is escaped');
+  assert.match(src, /`L\$\{esc\(w\.list\)\} · `/, 'bank row word-list label is escaped');
+  assert.match(src, /<option value="\$\{esc\(k\)\}".*>\$\{esc\(n\)\}<\/option>/, 'word-list option values and labels are escaped');
 }
 // --- Supabase adapter: conditional writes under concurrency, idempotent answer log ---
 {
+  assert.throws(() => createStore(fakeClient()), (e) => e.code === 'invalid_argument', 'store requires an expected account');
   // tab B writes between tab A's read and A's update → A's conditional update misses and retries on fresh data
   let raced = false, client;
   client = fakeClient({ beforeUpdate: async (st) => {
@@ -117,11 +127,17 @@ const here = (p) => new URL(p, import.meta.url);
     const row = client.tables.documents.get('me/cards/b/b01');
     row.data = { c: { ...row.data.c, fromB: { u: 50 } } }; row.revision += 1;
   } });
-  const db = createStore(client);
+  const db = createStore(client, TEST_USER);
   await db.doc('me/cards/b/b01').set({ c: { a: { u: 1 } } });
   await db.doc('me/cards/b/b01').set({ c: { fromA: { u: 40 } } });
   const c = (await db.doc('me/cards/b/b01').get()).data().c;
   assert.ok(c.a && c.fromA && c.fromB, 'both tabs\' cards survive a write race');
+  assert.equal(client.tables.documents.get('me/cards/b/b01').user_id, TEST_USER, 'documents carry the expected account');
+  const other = createStore(client, '00000000-0000-4000-8000-000000000002');
+  assert.equal((await other.doc('me/cards/b/b01').get()).exists, false);
+  assert.equal((await other.collection('me/cards/b').get()).size, 0);
+  await other.doc('me/cards/b/b01').delete();
+  assert.equal((await db.doc('me/cards/b/b01').get()).exists, true, 'the original account retains its card bucket');
   // a stale tab with an older copy of a card cannot roll it back
   await db.doc('me/cards/b/b01').set({ c: { fromB: { u: 10, stale: true } } });
   assert.ok(!(await db.doc('me/cards/b/b01').get()).data().c.fromB.stale, 'stale card ignored');
@@ -131,6 +147,7 @@ const here = (p) => new URL(p, import.meta.url);
   await db.doc('me/logs/s/s1').set({ items: [...items, { e: 'e3', t: 3, i: 'cogent', k: 'mc_zh2en', ok: 0, g: 1, sch: 1 }] });
   assert.equal(client.tables.reviews.size, 3, 'answers upserted once each');
   const r1 = client.tables.reviews.get('e1');
+  assert.equal(r1.user_id, TEST_USER, 'review rows carry the expected account');
   assert.equal(r1.scheduled, true); assert.equal(r1.recall_predicted, 0.93); assert.equal(r1.grade, 3);
   // collection queries see nested documents only under their own parent
   await db.doc('me/chat/c/x').set({ updated: 1 }); await db.doc('me/chat/c/x/p/0').set({ msgs: [] });

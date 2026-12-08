@@ -24,6 +24,7 @@ definition is shown instead); `synonyms` are separated by `;`.
       "id": "placate",                 // optional; derived from the word
       "w": "placate",
       "tags": ["core"],                // optional; "trap" = tested on an uncommon sense (see trapSenses)
+      "list": 1,                        // optional Word List number, an integer from 1 through 10000
       "senses": [{ "pos": "v.t.", "zh": "平息，安抚", "en": "to calm someone by giving in a little",
                    "ex": [{ "en": "…", "zh": "…" }] }],
       "syn": ["appease", "mollify"],   // optional; used by pick-the-synonym questions
@@ -45,6 +46,7 @@ How the optional fields are used:
 |---|---|
 | `df` | Shifts the first FSRS difficulty by up to ±1 and decides card-first (≥ 0.6) vs test-first for new words |
 | `scr` | The word may be skipped by one quick timed check, re-checked after 45 days |
+| `list` | Groups core words under a numbered Word List filter; values must be integers from 1 through 10000 |
 | `conf` | Look-alikes become distractors and get a dedicated drill |
 | `syn` | Enables pick-the-synonym questions |
 | `tags: ["trap"]` + `trapSenses` | The uncommon sense is what gets tested |

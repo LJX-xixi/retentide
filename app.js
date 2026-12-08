@@ -90,6 +90,14 @@ const S = {
   tab: 'home', session: null, bank: { q: '', src: 'all', st: 'all', list: 'all', sort: 'book', limit: 120, view: 'list', seed: Math.random() },
 };
 
+function restoredPrefs(saved) {
+  const prefs = { ...DEFAULT_PREFS, ...saved };
+  if (!Number.isInteger(prefs.dailyNew) || prefs.dailyNew < 0 || prefs.dailyNew > 300) {
+    prefs.dailyNew = DEFAULT_PREFS.dailyNew;
+  }
+  return prefs;
+}
+
 function freshLocal() {
   return { v: 1, cards: {}, prefs: { ...DEFAULT_PREFS, pv: PREFS_VERSION }, dirty: {}, dirtyS: {}, dirtyP: false, sessions: {}, ai: {}, custom: {}, times: { mc: [], cloze: [], type: [] }, diag: null,
     chats: {}, dirtyC: {}, notes: {}, dirtyN: {}, partsQ: {}, asked: {}, dirtyA: false, lookups: {}, dirtyL: false, dirtyU: {}, drill: {}, dirtyDr: false };
@@ -97,7 +105,7 @@ function freshLocal() {
 function loadLocal() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (raw) { const L = JSON.parse(raw); const f = freshLocal(); return { ...f, ...L, prefs: { ...DEFAULT_PREFS, ...L.prefs }, times: { ...f.times, ...L.times } }; }
+    if (raw) { const L = JSON.parse(raw); const f = freshLocal(); return { ...f, ...L, prefs: restoredPrefs(L.prefs), times: { ...f.times, ...L.times } }; }
   } catch (e) { /* storage blocked or corrupt: start fresh */ }
   return freshLocal();
 }
@@ -114,7 +122,7 @@ function mergeLocal(o) {
   for (const [sid, x] of Object.entries(o.sessions || {})) {
     if ((x?.items?.length || 0) > (L.sessions[sid]?.items?.length || 0)) { L.sessions[sid] = x; if (o.dirtyS?.[sid]) L.dirtyS[sid] = 1; }
   }
-  if ((o.prefs?.u || 0) > (L.prefs?.u || 0)) { L.prefs = { ...DEFAULT_PREFS, ...o.prefs }; if (o.dirtyP) L.dirtyP = true; buildNewOrder(); }
+  if ((o.prefs?.u || 0) > (L.prefs?.u || 0)) { L.prefs = restoredPrefs(o.prefs); if (o.dirtyP) L.dirtyP = true; buildNewOrder(); }
   for (const [id, n] of Object.entries(o.notes || {})) if ((n?.u || 0) > (L.notes[id]?.u || 0)) { L.notes[id] = n; if (o.dirtyN?.[id]) L.dirtyN[id] = 1; }
   for (const [cid, c] of Object.entries(o.chats || {})) if ((c?.updated || 0) > (L.chats[cid]?.updated || 0)) { L.chats[cid] = c; if (o.dirtyC?.[cid]) L.dirtyC[cid] = 1; }
   for (const [id, w] of Object.entries(o.custom || {})) if (!L.custom[id] || cstamp(w) > cstamp(L.custom[id])) { L.custom[id] = w; changed.custom = true; if (o.dirtyU?.[id]) (L.dirtyU ||= {})[id] = 1; }
@@ -267,7 +275,7 @@ function markDirty(id) { S.L.dirty[id] = 1; }
 function setSync(state, msg = '') { S.sync = { ...S.sync, state, msg, at: state === 'ok' ? Date.now() : S.sync.at }; paintSyncChip(); }
 
 async function pull() {
-  if (!S.db) return;
+  if (!S.db || window.vocabRuntime?.frozen) return;
   setSync('syncing');
   try {
     const snap = await S.db.collection('me/cards/b').get();
@@ -286,7 +294,7 @@ async function pull() {
     const p = await S.db.doc('me/prefs').get();
     if (p.exists) {
       const rp = p.data();
-      if ((rp.u || 0) > (S.L.prefs.u || 0)) S.L.prefs = { ...DEFAULT_PREFS, ...rp };
+      if ((rp.u || 0) > (S.L.prefs.u || 0)) S.L.prefs = restoredPrefs(rp);
       else if ((S.L.prefs.u || 0) > (rp.u || 0)) S.L.dirtyP = true;
     } else if (S.L.prefs.u) S.L.dirtyP = true;
 
@@ -348,7 +356,7 @@ async function pull() {
 
 let pushing = false, pushAgain = false, retryDelay = 1000;
 async function push() {
-  if (!S.db || S.readOnly) return;
+  if (!S.db || S.readOnly || window.vocabRuntime?.frozen) return;
   if (pushing) { pushAgain = true; return; }
   clearTimeout(pushTimer);
   pushing = true;
@@ -412,7 +420,7 @@ async function push() {
   } catch (e) {
     handleSyncError(e);
     // Keep dirty session logs until both the document and its analysis rows have been acknowledged.
-    if (S.db && !S.readOnly && navigator.onLine !== false) {
+    if (S.db && !S.readOnly && !window.vocabRuntime?.frozen && navigator.onLine !== false) {
       clearTimeout(pushTimer);
       pushTimer = setTimeout(push, retryDelay);
       retryDelay = Math.min(retryDelay * 2, 60000);
@@ -1863,7 +1871,7 @@ function entryHtml(w, { compact = false, bare = false } = {}) {
   if (w.tags.includes('custom')) tags.push(`<span class="tag">${L('自己添加', 'Added by you')}</span>`);
   if (w.shift || w.rare) tags.push(`<span class="tag trap">${L('冷门义', 'Rare sense')}</span>`);
   if (w.band) tags.push(`<span class="tag">${BAND_NAME[w.band]}</span>`);
-  if (w.list) tags.push(`<span class="tag">Word List ${w.list}</span>`);
+  if (w.list) tags.push(`<span class="tag">Word List ${esc(w.list)}</span>`);
   if (w.tags.includes('supplement')) tags.push(`<span class="tag">${L('补充', 'Supplement')}</span>`);
   return `<div class="entry" data-entry="${esc(w.id)}" data-compact="${compact ? 1 : 0}" data-bare="${bare ? 1 : 0}">
     ${bare ? '' : `<div class="entry-hw"><span class="w">${esc(w.w)}</span>${pronHtml(w)}${tags.join('')}</div>`}
@@ -2329,12 +2337,12 @@ function renderBank() {
   const hardN = S.words.filter((w) => isHardForMe(S.L.cards[w.id], wrong[w.id] || 0, lookupsOf(w.id).length)).length;
   const counts = { notes: Object.values(S.L.notes).filter((n) => n.items?.length).length, asked: Object.keys(S.L.asked).filter((id) => S.byId.has(id)).length };
   const lists = [...new Set(S.words.filter((w) => w.tags[0] === 'core' && w.section !== 'reading' && w.list != null).map((w) => w.list))].sort((a, b) => a - b);
-  const sel = (id, opts, val, label) => `<label class="bsel"><span class="sr">${label}</span><select id="${id}">${opts.map(([k, n]) => `<option value="${k}" ${val === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>`;
+  const sel = (id, opts, val, label) => `<label class="bsel"><span class="sr">${label}</span><select id="${id}">${opts.map(([k, n]) => `<option value="${esc(k)}" ${val === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>`;
   const listOpts = [['all', L('全部 Word List', 'All Word Lists')], ...lists.map((n) => [String(n), `Word List ${n}`]), ['reading', L('阅读词汇', 'Reading vocabulary')]];
   const badges = (w) => `${notesOf(w.id).length ? `<span class="tag">${L('笔记', 'Notes')}</span>` : ''}${S.L.asked[w.id] ? `<span class="tag ai">${L('问过', 'Asked')}</span>` : ''}`;
   const showHard = B.sort === 'hard' || B.st === 'hard';
   const hardInfo = (w) => { const c = S.L.cards[w.id]; if (!c?.st) return ''; const bits = [L(`难度 ${(c.d || 0).toFixed(1)}`, `difficulty ${(c.d || 0).toFixed(1)}`)]; if (c.lapses) bits.push(L(`遗忘 ${c.lapses} 次`, `forgotten ${c.lapses}×`)); if (wrong[w.id]) bits.push(L(`近期错 ${wrong[w.id]} 次`, `missed ${wrong[w.id]}× recently`)); const lk = lookupsOf(w.id).length; if (lk) bits.push(L(`查过 ${lk} 次`, `looked up ${lk}×`)); return bits.join(' · ') + ' · '; };
-  const rowSub = (w) => `${showHard ? hardInfo(w) : ''}${w.tags[0] === 'core' ? (w.section === 'reading' ? L('阅读 · ', 'Reading · ') : w.list ? `L${w.list} · ` : '') : ''}${(zhGloss(senseFor(w)) || L('中文待补 · ', 'No Chinese gloss yet · ') + (w.senses[0]?.en || '')).slice(0, 36)}`;
+  const rowSub = (w) => `${showHard ? hardInfo(w) : ''}${w.tags[0] === 'core' ? (w.section === 'reading' ? L('阅读 · ', 'Reading · ') : w.list ? `L${esc(w.list)} · ` : '') : ''}${(zhGloss(senseFor(w)) || L('中文待补 · ', 'No Chinese gloss yet · ') + (w.senses[0]?.en || '')).slice(0, 36)}`;
   // the marker widens the page on wide screens (CSS :has); question pages stay 600px
   app().innerHTML = `${topBar()}<span class="bank-wide" hidden></span>
   <div class="search">
@@ -2452,8 +2460,8 @@ function openWord(id) {
       <h2>${L('记忆状态', 'Memory status')}</h2>
       ${confusionsOf(id).length ? `<div class="muted small">${L('混淆过：', 'Confused with: ')}${confusionsOf(id).map((x) => `<button class="link" data-conf="${esc(x)}">${esc(S.byId.get(x).w)}</button>`).join(L('、', ', '))}${L('（之后出题会常把它们放在一起）', ' (future questions will often pair them)')}</div>` : ''}
       <div class="muted small">${L(`最近 30 天主动查过 <span class="num">${looks30.length}</span> 次`, `Looked up <span class="num">${looks30.length}</span> times in the last 30 days`)}${lastPrev ? L(`，上一次是${ago(lastPrev)}`, `; before this, ${ago(lastPrev)}`) : ''}${c?.st ? L('。查过之后 24 小时内的复习最多记为“认识”。', '. A review within 24 h of a lookup counts as “knew it” at most.') : ''}</div>
-      <div class="muted small">${c?.st ? L(`稳定度约 <span class="num">${c.s.toFixed(1)}</span> 天 · 难度 <span class="num">${c.d.toFixed(1)}</span>/10 · 复习 <span class="num">${c.reps}</span> 次 · 遗忘 <span class="num">${c.lapses || 0}</span> 次 · ${nextText(c).replace('再见', '复习')}`, `Stability ~<span class="num">${c.s.toFixed(1)}</span> days · difficulty <span class="num">${c.d.toFixed(1)}</span>/10 · <span class="num">${c.reps}</span> reviews · forgotten <span class="num">${c.lapses || 0}</span>× · ${nextText(c).replace('back', 'review')}`) : c?.intro ? L('已见过，还没通过第一次检测', 'Seen, but hasn’t passed its first check') : L('还没学', 'Not learned yet')}</div>
-      ${hist.length ? `<div class="list">${hist.slice(0, 12).map((it) => `<div class="item"><div><div class="t">${kName[it.k] || it.k}</div><div class="s">${new Date(it.t).toLocaleString(window.LANG === 'en' ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${(it.ms / 1000).toFixed(1)} ${L('秒', 's')}${it.c ? L(' · 误选 ', ' · picked ') + esc(it.c) : ''}</div></div><span class="${it.ok ? 'verdict ok' : 'verdict bad'} small">${it.k === 'learn' ? '' : it.ok ? (it.p ? L('部分', 'Partly') : L('对', 'Right')) : L('错', 'Wrong')}</span></div>`).join('')}</div>` : ''}
+      <div class="muted small">${c?.st ? L(`稳定度约 <span class="num">${c.s.toFixed(1)}</span> 天 · 难度 <span class="num">${c.d.toFixed(1)}</span>/10 · 复习 <span class="num">${esc(c.reps)}</span> 次 · 遗忘 <span class="num">${esc(c.lapses || 0)}</span> 次 · ${nextText(c).replace('再见', '复习')}`, `Stability ~<span class="num">${c.s.toFixed(1)}</span> days · difficulty <span class="num">${c.d.toFixed(1)}</span>/10 · <span class="num">${esc(c.reps)}</span> reviews · forgotten <span class="num">${esc(c.lapses || 0)}</span>× · ${nextText(c).replace('back', 'review')}`) : c?.intro ? L('已见过，还没通过第一次检测', 'Seen, but hasn’t passed its first check') : L('还没学', 'Not learned yet')}</div>
+      ${hist.length ? `<div class="list">${hist.slice(0, 12).map((it) => `<div class="item"><div><div class="t">${esc(kName[it.k] || it.k)}</div><div class="s">${new Date(it.t).toLocaleString(window.LANG === 'en' ? 'en-US' : 'zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${(it.ms / 1000).toFixed(1)} ${L('秒', 's')}${it.c ? L(' · 误选 ', ' · picked ') + esc(it.c) : ''}</div></div><span class="${it.ok ? 'verdict ok' : 'verdict bad'} small">${it.k === 'learn' ? '' : it.ok ? (it.p ? L('部分', 'Partly') : L('对', 'Right')) : L('错', 'Wrong')}</span></div>`).join('')}</div>` : ''}
     </div>`, (ov) => {
     bindEntryLinks(ov);
     ov.querySelectorAll('[data-conf]').forEach((b) => b.addEventListener('click', () => openWord(b.dataset.conf)));
@@ -2933,7 +2941,7 @@ function renderSettings() {
   app().innerHTML = `${topBar()}<div id="service-status" class="small muted"></div>
   <section class="sec">
     <h2>${L('学习计划', 'Study plan')}</h2>
-    <div class="field"><label for="daily">${L('每日新词', 'New words per day')}</label><input id="daily" type="number" min="0" max="300" step="5" value="${p.dailyNew}" inputmode="numeric"><span class="hint">${L('1 到 3 个月备考，建议 40 到 60。复习量大约是新词的 3 到 5 倍。', 'For 1–3 months of prep, 40 to 60 is a good range. Reviews run about 3–5 times the new words.')}</span></div>
+    <div class="field"><label for="daily">${L('每日新词', 'New words per day')}</label><input id="daily" type="number" min="0" max="300" step="5" value="${esc(p.dailyNew)}" inputmode="numeric"><span class="hint">${L('1 到 3 个月备考，建议 40 到 60。复习量大约是新词的 3 到 5 倍。', 'For 1–3 months of prep, 40 to 60 is a good range. Reviews run about 3–5 times the new words.')}</span></div>
     <label class="check"><input id="autonew" type="checkbox" ${p.autoNew ? 'checked' : ''}><span>${L('复习多的时候自动减少新词', 'Fewer new words when reviews pile up')}<br><span class="muted small">${L('待复习超过每日新词的 4 倍时，每多 4 个复习少 1 个新词，最少 15 个。', 'When reviews exceed 4× the daily new words, every 4 extra reviews drop one new word, down to 15.')}</span></span></label>
     <div class="field"><label for="exam">${L('考试日期', 'Test date')}</label><input id="exam" type="date" value="${esc(p.examDate)}"></div>
     <div class="field"><label for="order">${L('新词顺序', 'New-word order')}</label><select id="order">
@@ -3059,8 +3067,7 @@ async function importDrillSet(e) {
   const f = e.target.files?.[0]; if (!f) return;
   e.target.value = '';
   try {
-    const d = JSON.parse(await f.text());
-    if (!d?.items?.length || !d.items.every((x) => x.id && x.type && x.text)) throw new Error('bad');
+    const d = normalizeDrillSet(JSON.parse(await f.text()));
     localStorage.setItem(DRILLS_KEY, JSON.stringify(d));
     toast(L(`已导入 ${d.items.length} 道题，重新载入中`, `Imported ${d.items.length} questions; reloading`)); setTimeout(() => location.reload(), 600);
   } catch (err) { toast(L('题集格式不对，见 data/schema.md', 'Invalid question set format; see data/schema.md')); }
@@ -3115,7 +3122,7 @@ async function importProgress(e) {
   const f = e.target.files?.[0]; if (!f) return;
   e.target.value = '';
   let d;
-  try { d = JSON.parse(await f.text()); if (d.app !== APP_ID || !d.cards) throw new Error('bad'); }
+  try { d = JSON.parse(await f.text()); if (d.app !== APP_ID || !d.cards) throw new Error('bad'); validateBackupChatParts(d); }
   catch (err) { toast(L('文件格式不对：请选择从这里导出的 JSON', 'Wrong file format: choose a JSON exported from this app')); return; }
   try { restoreBackupMaterials(d); }
   catch (err) { toast(L('无法恢复词表或题集：检查备份格式和浏览器存储空间', 'Could not restore the word list or question set: check the backup and browser storage space')); return; }
@@ -3128,8 +3135,7 @@ function restoreBackupMaterials(d) {
   const deck = d.deck === undefined ? null : normalizeDeck(d.deck);
   if (deck && !deck.words.length) throw new Error('invalid_deck');
   const hasQuestions = Object.hasOwn(d, 'questionSet');
-  const questions = d.questionSet;
-  if (hasQuestions && questions !== null && (!Array.isArray(questions?.items) || !questions.items.length || !questions.items.every(x => x.id && x.type && x.text))) throw new Error('invalid_questions');
+  const questions = hasQuestions && d.questionSet !== null ? normalizeDrillSet(d.questionSet, { restore: true }) : d.questionSet;
   const changes = [];
   if (deck) changes.push([DECK_KEY, JSON.stringify(deck)]);
   if (hasQuestions) changes.push([DRILLS_KEY, questions === null ? null : JSON.stringify(questions)]);
@@ -3143,23 +3149,44 @@ function restoreBackupMaterials(d) {
   if (deck) { S.data = deck; S.forms = deck.forms || {}; }
   if (hasQuestions) S.drills = null;
 }
+// Each archived part is capped at 150 KB when created, so this still permits 150 MB per chat.
+const BACKUP_MAX_CHAT_PARTS = 1000;
+function validateBackupChatParts(d) {
+  if (d.chats !== undefined && (!d.chats || typeof d.chats !== 'object' || Array.isArray(d.chats))) throw new Error('invalid_chats');
+  if (d.parts !== undefined && (!d.parts || typeof d.parts !== 'object' || Array.isArray(d.parts))) throw new Error('invalid_chat_parts');
+  for (const c of Object.values(d.chats || {})) {
+    if (!c || typeof c !== 'object' || Array.isArray(c)) throw new Error('invalid_chat');
+    const count = c.parts === undefined ? 0 : c.parts;
+    if (!Number.isSafeInteger(count) || count < 0 || count > BACKUP_MAX_CHAT_PARTS) throw new Error('invalid_chat_parts');
+  }
+  for (const [key, part] of Object.entries(d.parts || {})) {
+    const slash = key.lastIndexOf('/');
+    const cid = key.slice(0, slash), rawIndex = key.slice(slash + 1);
+    const index = Number(rawIndex), chat = Object.hasOwn(d.chats || {}, cid) ? d.chats[cid] : null;
+    const count = chat?.parts === undefined ? 0 : chat.parts;
+    if (slash < 1 || !/^(0|[1-9]\d*)$/.test(rawIndex) || !Number.isSafeInteger(index) || index >= count ||
+        !part || typeof part !== 'object' || Array.isArray(part) || part.cid !== cid || part.n !== index) throw new Error('invalid_chat_part');
+  }
+}
 // Item-by-item merge, newest wins; everything taken in is queued for upload. Used by backup import and when
 // progress made before signing in moves into the account (runtime/index.js leaves it in ovd-pending-merge).
 function mergeIntoLocal(d) {
+  validateBackupChatParts(d);
   const LS = S.L;
   let n = 0;
   for (const [id, c] of Object.entries(d.cards)) { const l = LS.cards[id]; if (!l || (c.u || 0) > (l.u || 0)) { LS.cards[id] = c; markDirty(id); n++; } }
   for (const [id, w] of Object.entries(d.custom || {})) if (!LS.custom[id] || cstamp(w) > cstamp(LS.custom[id])) { LS.custom[id] = w; (LS.dirtyU ||= {})[id] = 1; }
   for (const [sid, x] of Object.entries(d.sessions || {})) if ((x.items?.length || 0) > (LS.sessions[sid]?.items?.length || 0)) { LS.sessions[sid] = x; LS.dirtyS[sid] = 1; }
-  if ((d.prefs?.u || 0) > (LS.prefs.u || 0)) { LS.prefs = { ...DEFAULT_PREFS, ...d.prefs }; LS.dirtyP = true; }
+  if ((d.prefs?.u || 0) > (LS.prefs.u || 0)) { LS.prefs = restoredPrefs(d.prefs); LS.dirtyP = true; }
   for (const [id, x] of Object.entries(d.notes || {})) if ((x?.u || 0) > (LS.notes[id]?.u || 0)) { LS.notes[id] = x; LS.dirtyN[id] = 1; }
   if (mergeLookups(d.lookups)) LS.dirtyL = true;
   for (const [id, t] of Object.entries(d.asked || {})) if (t > (LS.asked[id] || 0)) { LS.asked[id] = t; LS.dirtyA = true; }
   let nc = 0;
+  const importedChats = new Set();
   for (const [cid, c] of Object.entries(d.chats || {})) if ((c?.updated || 0) > (LS.chats[cid]?.updated || 0)) {
-    LS.chats[cid] = c; LS.dirtyC[cid] = 1; nc++;
-    for (let k = 0; k < (c.parts || 0); k++) { const p = d.parts?.[`${cid}/${k}`]; if (p) (LS.partsQ ||= {})[`${cid}/${k}`] = p; }
+    LS.chats[cid] = c; LS.dirtyC[cid] = 1; importedChats.add(cid); nc++;
   }
+  for (const [key, part] of Object.entries(d.parts || {})) if (importedChats.has(part.cid)) (LS.partsQ ||= {})[key] = part;
   if ((d.diag?.at || 0) > (LS.diag?.at || 0)) LS.diag = d.diag;
   if (mergeDrill(d.drill)) LS.dirtyDr = true;
   return { n, nc };
@@ -3181,6 +3208,7 @@ async function resetAll() {
 // ---------- deck ----------
 // The word list: an imported deck (Settings → 词表) if there is one, else the bundled sample.
 const DECK_KEY = 'ovd-deck';
+const MAX_WORD_LIST = 10_000;
 async function loadDeck() {
   try { const raw = localStorage.getItem(DECK_KEY); if (raw) { const d = JSON.parse(raw); if (d?.words?.length) return normalizeDeck(d); } } catch (e) { /* fall back to the sample */ }
   const res = await fetch('data/sample-deck.json');
@@ -3189,11 +3217,14 @@ async function loadDeck() {
 }
 // Imported entries get the fields the scheduler and question builder expect; confusable groups come from `conf`.
 function normalizeDeck(d) {
-  const words = (d.words || []).filter((w) => w?.w && w.senses?.length).map((w) => ({
-    ...w, id: w.id || slugId(w.w), tags: w.tags?.length ? w.tags : ['core'],
-    senses: w.senses.map((x) => ({ pos: x.pos || '', zh: x.zh || '', en: x.en || '', ex: (x.ex || []).filter((e) => e?.en) })),
-    syn: w.syn || [], ant: w.ant || [], df: typeof w.df === 'number' ? w.df : 0.5,
-  }));
+  const words = (d.words || []).filter((w) => w?.w && w.senses?.length).map((w) => {
+    if (w.list != null && (!Number.isSafeInteger(w.list) || w.list < 1 || w.list > MAX_WORD_LIST)) throw new TypeError('invalid_word_list');
+    return {
+      ...w, id: w.id || slugId(w.w), tags: w.tags?.length ? w.tags : ['core'],
+      senses: w.senses.map((x) => ({ pos: x.pos || '', zh: x.zh || '', en: x.en || '', ex: (x.ex || []).filter((e) => e?.en) })),
+      syn: w.syn || [], ant: w.ant || [], df: typeof w.df === 'number' ? w.df : 0.5,
+    };
+  });
   const ids = new Set(words.map((w) => w.id));
   for (const w of words) { if (w.conf) w.conf = w.conf.filter((c) => ids.has(c)); if (w.conf?.length && !w.tags.includes('confusable')) w.tags.push('confusable'); }
   const groups = d.confusables?.length ? d.confusables : (() => { const seen = new Set(), g = []; for (const w of words) if (w.conf?.length && !seen.has(w.id)) { const grp = [w.id, ...w.conf]; grp.forEach((x) => seen.add(x)); g.push(grp); } return g; })();

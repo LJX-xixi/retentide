@@ -5,7 +5,7 @@
 //   - a session log never shrinks; prefs, notes, chats and custom words keep the newer stamp
 //   - every write is conditional on the revision it read, retried on conflict
 // Session logs are also written as one row per answer to `reviews` (idempotent on event_id) for analysis.
-const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm';
+const SUPABASE_JS = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
 
 const plain = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 function deepMerge(a, b) {
@@ -45,13 +45,25 @@ function reviewRows(sid, items) {
 }
 
 export async function loadSupabase(cfg) {
-  const { createClient } = await import(SUPABASE_JS);
+  // Use the published browser bundle so one integrity check covers the client and its dependencies.
+  const script = document.createElement('script');
+  script.src = SUPABASE_JS;
+  script.integrity = 'sha384-0w2KAL2YHP6wKOkUDzkCDGgVvfmHnj02DHeQ6XcHOgTfFsGyonKOpShMH1x6nk9o';
+  script.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    script.onload = resolve;
+    script.onerror = () => reject(new Error('Could not load the verified Supabase client'));
+    document.head.append(script);
+  });
+  const { createClient } = globalThis.supabase;
   return createClient(cfg.url, cfg.anon, { auth: { persistSession: true, detectSessionInUrl: true, storageKey: 'ovd-sb-auth' } });
 }
 
-export function createStore(client) {
+export function createStore(client, expectedUserId) {
+  if (!expectedUserId) throw Object.assign(new Error('expected user is required'), { code: 'invalid_argument' });
   async function read(path) {
-    const { data, error } = await client.from('documents').select('data,revision').eq('path', path).maybeSingle();
+    const { data, error } = await client.from('documents').select('data,revision')
+      .eq('user_id', expectedUserId).eq('path', path).maybeSingle();
     if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' });
     return data;
   }
@@ -64,18 +76,19 @@ export function createStore(client) {
       const value = mergedWrite(path, row?.data || null, next, update);
       if (row) {
         const { data, error } = await client.from('documents').update({ data: value, revision: row.revision + 1, updated_at: new Date().toISOString() })
-          .eq('path', path).eq('revision', row.revision).select('revision');
+          .eq('user_id', expectedUserId).eq('path', path).eq('revision', row.revision).select('revision');
         if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' });
         if (data?.length) { committed = value; break; }
       } else {
-        const { error } = await client.from('documents').insert({ path, collection: parentOf(path), data: value });
+        const { error } = await client.from('documents').insert({ user_id: expectedUserId, path, collection: parentOf(path), data: value });
         if (!error) { committed = value; break; }
         if (error.code !== '23505') throw Object.assign(new Error(error.message), { code: 'unavailable' }); // 23505: another tab created it first
       }
       if (attempt === 5) throw Object.assign(new Error('write conflict'), { code: 'resource_exhausted' });
     }
     if (path.startsWith('me/logs/s/')) {
-      const rows = reviewRows(path.split('/').pop(), committed.items);
+      const rows = reviewRows(path.split('/').pop(), committed.items)
+        .map((row) => ({ user_id: expectedUserId, ...row }));
       if (rows.length) {
         const { error } = await client.from('reviews').upsert(rows, { onConflict: 'user_id,event_id', ignoreDuplicates: true });
         if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' });
@@ -87,7 +100,7 @@ export function createStore(client) {
     get: async () => snap(path, (await read(path))?.data ?? null),
     set: (data) => write(path, data),
     update: (data) => write(path, data, true),
-    delete: async () => { const { error } = await client.from('documents').delete().eq('path', path); if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' }); },
+    delete: async () => { const { error } = await client.from('documents').delete().eq('user_id', expectedUserId).eq('path', path); if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' }); },
     collection: (p) => coll(path + '/' + p),
   });
   const coll = (path, filters = [], order = null, limit = 0) => ({
@@ -99,7 +112,8 @@ export function createStore(client) {
     get: async () => {
       const rows = [];
       for (let from = 0; ; from += 1000) {
-        const { data, error } = await client.from('documents').select('path,data').eq('collection', path).order('path').range(from, from + 999);
+        const { data, error } = await client.from('documents').select('path,data')
+          .eq('user_id', expectedUserId).eq('collection', path).order('path').range(from, from + 999);
         if (error) throw Object.assign(new Error(error.message), { code: 'unavailable' });
         rows.push(...data);
         if (data.length < 1000) break;

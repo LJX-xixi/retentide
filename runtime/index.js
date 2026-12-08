@@ -26,25 +26,31 @@ const lang = window.LANG || ls.get('ovd-lang') || (/^zh/i.test(navigator.languag
 // Supabase loads lazily and only when configured. On the way back from a sign-in link the session appears here;
 // the page reloads once so the app opens that account's own progress store.
 let clientP = null;
+function switchAccount(user) {
+  if ((user?.id || null) === (account?.id || null)) return false;
+  if (window.vocabRuntime.frozen) return true;
+  window.vocabRuntime.frozen = true;   // stop this page before its fixed local scope can reach another account
+  if (user) {
+    // progress made before signing in moves into this account: the account's page merges it on load
+    // (newest wins) and uploads it, and the anonymous copy is removed so a later account never inherits it
+    const anon = ls.get(PROGRESS + 'local');
+    if (anon) { ls.set('ovd-pending-merge', anon); ls.del(PROGRESS + 'local'); }
+    ls.set(ACCOUNT_KEY, JSON.stringify({ id: user.id, email: user.email || '' }));
+  } else ls.del(ACCOUNT_KEY);
+  history.replaceState(null, '', location.pathname + location.search);
+  location.reload();
+  return true;
+}
 function client() {
   if (!hasSb) return Promise.resolve(null);
   return (clientP ||= import('./supabase.js').then(async (m) => {
     const c = await m.loadSupabase(config.sb);
+    // Supabase shares this session across tabs. Freeze as soon as another tab changes the account;
+    // the store also binds every request to account.id in case a request races this notification.
+    c.auth.onAuthStateChange((_event, session) => switchAccount(session?.user || null));
     const { data } = await c.auth.getSession();
     const user = data?.session?.user || null;
-    if ((user?.id || null) !== (account?.id || null)) {
-      window.vocabRuntime.frozen = true;   // the app must not write its (old) store while we switch
-      if (user) {
-        // progress made before signing in moves into this account: the account's page merges it on load
-        // (newest wins) and uploads it, and the anonymous copy is removed so a later account never inherits it
-        const anon = ls.get(PROGRESS + 'local');
-        if (anon) { ls.set('ovd-pending-merge', anon); ls.del(PROGRESS + 'local'); }
-        ls.set(ACCOUNT_KEY, JSON.stringify({ id: user.id, email: user.email || '' }));
-      } else ls.del(ACCOUNT_KEY);
-      history.replaceState(null, '', location.pathname + location.search);
-      location.reload();
-      return new Promise(() => {});
-    }
+    if (switchAccount(user)) return new Promise(() => {});
     return { c, m };
   }));
 }
@@ -88,7 +94,7 @@ window.vocabRuntime = {
       if (!hasSb) return null;
       const x = await client();
       if (!x || !account) return null;
-      return (store ||= x.m.createStore(x.c));
+      return (store ||= x.m.createStore(x.c, account.id));
     }
     if (name === 'sample') return hasAi ? (sample ||= createSample(config.ai)) : null;
     if (name === 'mcp') return config.mw?.dict ? (mw ||= createMw(config.mw)) : null;

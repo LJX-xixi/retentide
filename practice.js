@@ -15,12 +15,66 @@ const PR_TIME = { tc1: 50, se: 50, tc2: 60, tc3: 90 };
 
 // ---------- 习题集: a question set the learner imports (Settings → 题集; format in data/schema.md) ----------
 const DRILLS_KEY = 'ovd-drills';
+const DRILL_LIMITS = { items: 10000, sec: 1000000, id: 200, name: 200, text: 20000, why: 20000, option: 500, pool: 10000 };
+const DRILL_BLANKS = { tc1: [1, 5], tc2: [2, 3], tc3: [3, 3] };
+function normalizeDrillSet(d, { restore = false } = {}) {
+  const invalid = () => { throw new Error('invalid_questions'); };
+  const string = (value, max, optional = false) => {
+    if (value === undefined && optional) return '';
+    if (typeof value !== 'string' || value.length > max || (!optional && !value.trim())) invalid();
+    return value;
+  };
+  const strings = (value, count, max) => {
+    if (!Array.isArray(value) || value.length !== count) invalid();
+    return value.map((x) => string(x, max));
+  };
+  const index = (value, count) => {
+    if (!Number.isSafeInteger(value) || value < 0 || value >= count) invalid();
+    return value;
+  };
+  if (!d || typeof d !== 'object' || Array.isArray(d) || !Array.isArray(d.items) || !d.items.length || d.items.length > DRILL_LIMITS.items) invalid();
+  const ids = new Set();
+  const items = d.items.map((x, offset) => {
+    if (!x || typeof x !== 'object' || Array.isArray(x)) invalid();
+    const id = string(x.id, DRILL_LIMITS.id);
+    if (ids.has(id)) invalid();
+    ids.add(id);
+    // Early saves could omit section numbering and could have fewer choices per blank.
+    const sec = restore && x.sec === undefined ? 1 : x.sec;
+    const n = restore && x.n === undefined ? offset + 1 : x.n;
+    if (!Number.isSafeInteger(sec) || sec < 1 || sec > DRILL_LIMITS.sec || !Number.isSafeInteger(n) || n < 1 || n > DRILL_LIMITS.sec) invalid();
+    const text = string(x.text, DRILL_LIMITS.text);
+    const item = { id, sec, n, type: x.type, text, why: string(x.why, DRILL_LIMITS.why, true) };
+    if (x.type === 'se') {
+      item.options = strings(x.options, 6, DRILL_LIMITS.option);
+      if (!Array.isArray(x.answers) || x.answers.length !== 2) invalid();
+      item.answers = x.answers.map((answer) => index(answer, item.options.length));
+      if (item.answers[0] === item.answers[1] || !text.includes('___')) invalid();
+    } else {
+      const shape = typeof x.type === 'string' && Object.hasOwn(DRILL_BLANKS, x.type) ? DRILL_BLANKS[x.type] : null;
+      if (!shape || !Array.isArray(x.blanks) || x.blanks.length !== shape[0]) invalid();
+      item.blanks = x.blanks.map((blank) => {
+        if (!blank || typeof blank !== 'object' || Array.isArray(blank)) invalid();
+        const count = restore && Array.isArray(blank.options) ? blank.options.length : shape[1];
+        if (!count || count > shape[1]) invalid();
+        const options = strings(blank.options, count, DRILL_LIMITS.option);
+        return { options, answer: index(blank.answer, options.length) };
+      });
+      if ((text.match(/_{3,}/g) || []).length < shape[0]) invalid();
+    }
+    return item;
+  });
+  const name = string(d.name, DRILL_LIMITS.name, true);
+  if (d.pool !== undefined && (!Array.isArray(d.pool) || d.pool.length > DRILL_LIMITS.pool)) invalid();
+  const pool = d.pool === undefined ? [] : d.pool.map((x) => string(x, DRILL_LIMITS.option));
+  return { name, items, pool };
+}
 const hasDrills = () => { try { return !!localStorage.getItem(DRILLS_KEY); } catch (e) { return false; } };
 async function loadDrills() {
   if (S.drills) return S.drills;
   let d = null;
-  try { d = JSON.parse(localStorage.getItem(DRILLS_KEY) || 'null'); } catch (e) { d = null; }
-  if (!d?.items?.length) throw new Error('no_drills');
+  try { d = normalizeDrillSet(JSON.parse(localStorage.getItem(DRILLS_KEY) || 'null'), { restore: true }); } catch (e) { d = null; }
+  if (!d) throw new Error('no_drills');
   S.drills = { ...d, byId: new Map(d.items.map((x) => [x.id, x])) };
   return S.drills;
 }
@@ -172,7 +226,7 @@ function paintExam() {
   app().innerHTML = `<div class="sess-top"><button class="x" id="prexit" aria-label="${L('退出', 'Exit')}">×</button><div class="prog"><span style="width:${(P.items.filter(answered).length / total * 100).toFixed(1)}%"></span></div>${examTimerHtml(P)}</div>
   <div class="muted small" style="margin-top:-12px">${L('习题集', 'Question set')} · ${esc(P.label)} · ${L('整套做完再对答案 · 计时只做参考', 'answers are checked after the whole set · timing is just a guide')}</div>
   <div class="card ruled q">
-    <div class="q-meta"><span>${L(`第 ${P.idx + 1}/${total} 题`, `Question ${P.idx + 1}/${total}`)} · ${PR_FORMATS[it.type]}${it.type === 'se' ? L('：选两个', ': pick two') : it.blanks.length > 1 ? L('：每空选一个', ': pick one per blank') : ''}</span><span class="row" style="gap:6px">${it.flag ? `<span class="tag trap">${L('已标记', 'Marked')}</span>` : ''}<span class="tag">S${it.sec}-${it.n}</span></span></div>
+    <div class="q-meta"><span>${L(`第 ${P.idx + 1}/${total} 题`, `Question ${P.idx + 1}/${total}`)} · ${PR_FORMATS[it.type]}${it.type === 'se' ? L('：选两个', ': pick two') : it.blanks.length > 1 ? L('：每空选一个', ': pick one per blank') : ''}</span><span class="row" style="gap:6px">${it.flag ? `<span class="tag trap">${L('已标记', 'Marked')}</span>` : ''}<span class="tag">S${esc(it.sec)}-${esc(it.n)}</span></span></div>
     <div class="sent pr-text">${practiceText(it, false)}</div>
   </div>
   ${practiceOpts(it, false)}
@@ -243,7 +297,7 @@ function paintExamResults() {
       <div class="count"><div class="n">${mmss(P.used / 1000)}</div><div class="l">${L(`用时（参考 ${mmss(examRef(P) / 1000)}）`, `Time (guide ${mmss(examRef(P) / 1000)})`)}</div></div>
     </div>
     <div class="list">${P.items.map((x, i) => { const ok = x.results?.every((r) => r.ok); return `<button class="item" data-rv="${i}"><div><div class="t">${i + 1}. ${PR_FORMATS[x.type]} ${x.flag ? `<span class="tag trap">${L('标记过', 'Marked')}</span>` : ''}</div><div class="s">${L(`${Math.round((x.tms || 0) / 1000)} 秒（参考 ${PR_TIME[x.type]} 秒）`, `${Math.round((x.tms || 0) / 1000)} s (guide ${PR_TIME[x.type]} s)`)}</div></div><span class="verdict ${ok ? 'ok' : 'bad'} small">${ok ? L('对', 'Right') : answered(x) ? L('错', 'Wrong') : L('没答', 'Skipped')}</span></button>`; }).join('')}</div>
-    <div class="row">${next != null ? `<button class="btn primary" id="exnextsec">${L(`下一套：Section ${next}`, `Next set: Section ${next}`)}</button>` : ''}<button class="btn" id="prback">${L('回到习题集', 'Back to question set')}</button></div>
+    <div class="row">${next != null ? `<button class="btn primary" id="exnextsec">${esc(L(`下一套：Section ${next}`, `Next set: Section ${next}`))}</button>` : ''}<button class="btn" id="prback">${L('回到习题集', 'Back to question set')}</button></div>
   </div>`;
   $('#prexit').addEventListener('click', () => exitPractice(true));
   $('#prback').addEventListener('click', () => exitPractice(true));
@@ -293,11 +347,11 @@ function renderDrill() {
   const allSecs = st.secs;
   const cell = (sec) => {
     const items = sm.bySec.get(sec);
-    if (!items) return `<div class="dcell gone" title="Section ${sec}${L('：原文档这一套没法可靠解析，未导入', ': this set couldn\'t be parsed reliably from the source and wasn\'t imported')}">${sec}</div>`;
+    if (!items) return `<div class="dcell gone" title="${esc(`Section ${sec}${L('：原文档这一套没法可靠解析，未导入', ': this set couldn\'t be parsed reliably from the source and wasn\'t imported')}`)}">${esc(sec)}</div>`;
     const c = secState(items);
     const cls = !c.done ? '' : c.done < c.n ? 'part' : 'done';
     const acc = c.done ? c.ok / c.done : 0;
-    return `<button class="dcell ${cls}" data-sec="${sec}" style="--a:${(0.25 + acc * 0.75).toFixed(2)}" title="Section ${sec}${c.done ? L(`：做了 ${c.done}/${c.n}，首次全对 ${c.ok}`, `: ${c.done}/${c.n} done, ${c.ok} right first time`) : ''}"><b>${sec}</b>${c.done ? `<span>${c.ok}/${c.done}</span>` : ''}</button>`;
+    return `<button class="dcell ${cls}" data-sec="${esc(sec)}" style="--a:${(0.25 + acc * 0.75).toFixed(2)}" title="${esc(`Section ${sec}${c.done ? L(`：做了 ${c.done}/${c.n}，首次全对 ${c.ok}`, `: ${c.done}/${c.n} done, ${c.ok} right first time`) : ''}`)}"><b>${esc(sec)}</b>${c.done ? `<span>${c.ok}/${c.done}</span>` : ''}</button>`;
   };
   const days = Array.from({ length: 14 }, (_, i) => dayKey(Date.now() - (13 - i) * DAY));
   const maxN = Math.max(10, ...days.map((d) => sm.days[d]?.n || 0));
@@ -310,8 +364,8 @@ function renderDrill() {
       <div class="count"><div class="n">${sm.done ? Math.round(sm.ok / sm.done * 100) : 0}%</div><div class="l">${L('首次全对率', 'First-try accuracy')}</div></div>
       <div class="count"><div class="n">${sm.fixed}<small>/${sm.wrongFirst}</small></div><div class="l">${L('错题已订正', 'Mistakes fixed')}</div></div>
     </div>
-    ${next != null ? `<button class="btn primary" id="drnext">${S.L.examDraft?.label === `Section ${next}` ? L(`接着做 Section ${next}（上次没交卷）`, `Continue Section ${next} (not submitted last time)`) : nextSt.left.length < nextSt.n ? L(`接着做 Section ${next}（还剩 ${nextSt.left.length} 题）`, `Continue Section ${next} (${nextSt.left.length} left)`) : L(`开始 Section ${next}`, `Start Section ${next}`)}</button>
-    <div class="muted small">${L(`这套 ${nextSt.left.length} 题，参考用时约 ${mmss(nextSt.left.reduce((a, x) => a + PR_TIME[x.type], 0))}；整套做完再对答案，可以前后翻、改答案、标记，建议一次做完。`, `${nextSt.left.length} questions, about ${mmss(nextSt.left.reduce((a, x) => a + PR_TIME[x.type], 0))} as a guide. Answers are checked after the whole set; you can move back and forth, change answers and mark questions. Best done in one sitting.`)}</div>` : `<div class="feedback">${L('全部做完了。', 'All done.')}</div>`}
+    ${next != null ? `<button class="btn primary" id="drnext">${esc(S.L.examDraft?.label === `Section ${next}` ? L(`接着做 Section ${next}（上次没交卷）`, `Continue Section ${next} (not submitted last time)`) : nextSt.left.length < nextSt.n ? L(`接着做 Section ${next}（还剩 ${nextSt.left.length} 题）`, `Continue Section ${next} (${nextSt.left.length} left)`) : L(`开始 Section ${next}`, `Start Section ${next}`))}</button>
+    <div class="muted small">${esc(L(`这套 ${nextSt.left.length} 题，参考用时约 ${mmss(nextSt.left.reduce((a, x) => a + PR_TIME[x.type], 0))}；整套做完再对答案，可以前后翻、改答案、标记，建议一次做完。`, `${nextSt.left.length} questions, about ${mmss(nextSt.left.reduce((a, x) => a + PR_TIME[x.type], 0))} as a guide. Answers are checked after the whole set; you can move back and forth, change answers and mark questions. Best done in one sitting.`))}</div>` : `<div class="feedback">${L('全部做完了。', 'All done.')}</div>`}
     ${st.wrong.length ? `<button class="btn" id="drwrong">${L(`错题重做（${st.wrong.length} 题）`, `Redo mistakes (${st.wrong.length})`)}</button>` : ''}
   </section>
   <section class="sec">
@@ -337,7 +391,7 @@ function renderDrillSection(sec) {
   app().innerHTML = `${topBar()}
   <div class="row"><button class="link" id="drup">‹ ${L('习题集', 'Question set')}</button></div>
   <section class="card ruled today">
-    <div class="today-head"><b>Section ${sec}</b><span class="muted small">${L(`${items.length} 题 · 参考用时 ${mmss(c.ref)}`, `${items.length} questions · guide ${mmss(c.ref)}`)}</span></div>
+    <div class="today-head"><b>Section ${esc(sec)}</b><span class="muted small">${L(`${items.length} 题 · 参考用时 ${mmss(c.ref)}`, `${items.length} questions · guide ${mmss(c.ref)}`)}</span></div>
     <div class="counts">
       <div class="count"><div class="n">${c.done}<small>/${c.n}</small></div><div class="l">${L('已做', 'Done')}</div></div>
       <div class="count"><div class="n">${c.ok}<small>/${c.done || 0}</small></div><div class="l">${L('首次全对', 'Right first time')}</div></div>
@@ -353,7 +407,7 @@ function renderDrillSection(sec) {
   <section class="sec"><div class="list">${items.map((x) => {
     const r = drillRec(x.id);
     const mark = !r ? `<span class="muted small">${L('未做', 'Not done')}</span>` : `<span class="verdict ${firstOk(r) ? 'ok' : r.ok ? 'mid' : 'bad'} small">${firstOk(r) ? L('对', 'Right') : r.ok ? L('已订正', 'Fixed') : L('错', 'Wrong')}</span>`;
-    return `<button class="item" ${r ? `data-rev="${esc(x.id)}"` : 'disabled'}><div><div class="t">${x.n}. ${PR_FORMATS[x.type]}${r && r.n > 1 ? ` <span class="muted small">${L(`做过 ${r.n} 次`, `done ${r.n} times`)}</span>` : ''}</div><div class="s">${r ? L(`首次 ${Math.round((r.fms ?? r.ms) / 1000)} 秒（参考 ${PR_TIME[x.type]} 秒） · `, `first try ${Math.round((r.fms ?? r.ms) / 1000)} s (guide ${PR_TIME[x.type]} s) · `) : ''}${esc(x.text.replace(/\((i{1,3})\)_+/g, '____').slice(0, 60))}…</div></div>${mark}</button>`;
+    return `<button class="item" ${r ? `data-rev="${esc(x.id)}"` : 'disabled'}><div><div class="t">${esc(x.n)}. ${PR_FORMATS[x.type]}${r && r.n > 1 ? ` <span class="muted small">${L(`做过 ${r.n} 次`, `done ${r.n} times`)}</span>` : ''}</div><div class="s">${r ? L(`首次 ${Math.round((r.fms ?? r.ms) / 1000)} 秒（参考 ${PR_TIME[x.type]} 秒） · `, `first try ${Math.round((r.fms ?? r.ms) / 1000)} s (guide ${PR_TIME[x.type]} s) · `) : ''}${esc(x.text.replace(/\((i{1,3})\)_+/g, '____').slice(0, 60))}…</div></div>${mark}</button>`;
   }).join('')}</div></section>`;
   $('#drup').addEventListener('click', () => { S.drillSec = null; renderDrill(); window.scrollTo(0, 0); });
   $('#drgo')?.addEventListener('click', () => startDrill(c.left, `Section ${sec}`, true));
@@ -370,7 +424,7 @@ function openDrillReview(x) {
   const body = x.type === 'se' ? optList(x.options, x.answers, it.picks)
     : x.blanks.map((b, bi) => `${x.blanks.length > 1 ? `<div class="muted small">${L('空', 'Blank')} (${roman[bi]})</div>` : ''}${optList(b.options, [b.answer], it.picks[bi] != null ? [it.picks[bi]] : [])}`).join('');
   openSheet(`
-    <div class="sheet-head"><h2 style="font-size:18px">Section ${x.sec} · ${L(`第 ${x.n} 题`, `Question ${x.n}`)} · ${PR_FORMATS[x.type]}</h2><button class="x" data-close aria-label="${L('关闭', 'Close')}">×</button></div>
+    <div class="sheet-head"><h2 style="font-size:18px">Section ${esc(x.sec)} · ${esc(L(`第 ${x.n} 题`, `Question ${x.n}`))} · ${PR_FORMATS[x.type]}</h2><button class="x" data-close aria-label="${L('关闭', 'Close')}">×</button></div>
     <div class="muted small">${L(`首次${firstOk(r) ? '全对' : '没全对'}，用时 ${Math.round((r.fms ?? r.ms) / 1000)} 秒（参考 ${PR_TIME[x.type]} 秒）${r.n > 1 ? ` · 做过 ${r.n} 次，最近一次${r.ok ? '全对' : '没全对'}` : ''}；红色是你最近一次的选择`, `First try ${firstOk(r) ? 'fully right' : 'not fully right'}, ${Math.round((r.fms ?? r.ms) / 1000)} s (guide ${PR_TIME[x.type]} s)${r.n > 1 ? ` · done ${r.n} times, latest ${r.ok ? 'fully right' : 'not fully right'}` : ''}; red marks your latest pick`)}</div>
     <div class="sent pr-text">${practiceText(it, true)}</div>
     ${body}
@@ -601,7 +655,7 @@ function paintPractice() {
   const complete = it.type === 'se' ? it.picks.length === 2 : it.picks.every((p) => p != null);
   app().innerHTML = `${top}
   <div class="card ruled q">
-    <div class="q-meta"><span>${PR_FORMATS[it.type]}${it.type === 'se' ? L('：选两个意思相同、都能填入的词', ': pick the two words that both fit and give the same meaning') : it.blanks.length > 1 ? L('：每空选一个', ': pick one per blank') : ''}</span><span class="row" style="gap:6px"><span class="muted small">${L(`参考 ${PR_TIME[it.type]} 秒`, `guide ${PR_TIME[it.type]} s`)}</span>${it.src === 'drill' ? `<span class="tag">${L('习题集', 'Set')} S${it.sec}-${it.n}</span>` : `<span class="tag ai">${L('AI 助教 出题', 'Written by AI tutor')}</span>`}${it.hinted ? `<span class="tag">${L('用过提示', 'Hint used')}</span>` : ''}</span></div>
+    <div class="q-meta"><span>${PR_FORMATS[it.type]}${it.type === 'se' ? L('：选两个意思相同、都能填入的词', ': pick the two words that both fit and give the same meaning') : it.blanks.length > 1 ? L('：每空选一个', ': pick one per blank') : ''}</span><span class="row" style="gap:6px"><span class="muted small">${L(`参考 ${PR_TIME[it.type]} 秒`, `guide ${PR_TIME[it.type]} s`)}</span>${it.src === 'drill' ? `<span class="tag">${L('习题集', 'Set')} S${esc(it.sec)}-${esc(it.n)}</span>` : `<span class="tag ai">${L('AI 助教 出题', 'Written by AI tutor')}</span>`}${it.hinted ? `<span class="tag">${L('用过提示', 'Hint used')}</span>` : ''}</span></div>
     <div class="sent pr-text">${practiceText(it, done)}</div>
   </div>
   ${opts}
@@ -764,7 +818,7 @@ function practiceSummary(top) {
       <div class="count"><div class="n">${P.blanksAll ? Math.round(P.blanksRight / P.blanksAll * 100) : 0}%</div><div class="l">${L('空格正确率', 'Blank accuracy')}</div></div>
       <div class="count"><div class="n">${mmss(used)}</div><div class="l">${L(`用时（参考 ${mmss(ref)}）`, `Time (guide ${mmss(ref)})`)}</div></div>
     </div>
-    <div class="row">${P.drill && next != null ? `<button class="btn primary" id="prnextsec">${L(`下一套：Section ${next}`, `Next set: Section ${next}`)}</button>` : ''}<button class="btn ${P.drill && next != null ? '' : 'primary'}" id="prback">${P.drill ? L('回到习题集', 'Back to question set') : L('回到今日', 'Back to Today')}</button></div>
+    <div class="row">${P.drill && next != null ? `<button class="btn primary" id="prnextsec">${esc(L(`下一套：Section ${next}`, `Next set: Section ${next}`))}</button>` : ''}<button class="btn ${P.drill && next != null ? '' : 'primary'}" id="prback">${P.drill ? L('回到习题集', 'Back to question set') : L('回到今日', 'Back to Today')}</button></div>
   </div>`;
   $('#prexit').addEventListener('click', () => exitPractice());
   $('#prback').addEventListener('click', () => exitPractice(true));
